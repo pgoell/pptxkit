@@ -48,7 +48,7 @@ Never use a real deck as evidence. The repo is public.
 
 ## Cleanup
 
-A run that passes removes `verify-out/work/` and keeps the report. A run that fails keeps `verify-out/work/` for you to look at, and the next run empties it. The script stops the web server it starts and never touches another Chrome.
+A run that passes removes `verify-out/work/` and keeps the report. A run that fails keeps `verify-out/work/` for you to look at, and the next run empties it. Other files you put in `verify-out/` stay. The script stops the web server it starts and never touches another Chrome.
 
 ## Rules
 

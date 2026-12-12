@@ -19,10 +19,10 @@ function expect(flow, got, want) {
   if (!ok) process.exitCode = 1;
 }
 
-function attempt(flow, action, want) {
+async function attempt(flow, action, want) {
   let got;
   try {
-    got = action();
+    got = await action();
   } catch (error) {
     got = String(error.stderr || error.message).trim().split('\n').slice(-12).join(' | ');
   }
@@ -67,19 +67,26 @@ try { show((await import('pptxkit')).version); } catch (error) { show(String(err
   }
 }
 
-rmSync(out, { recursive: true, force: true });
+rmSync(work, { recursive: true, force: true });
+rmSync(join(out, 'report.txt'), { force: true });
 mkdirSync(work, { recursive: true });
 
-const [{ filename }] = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', work], root));
-const packed = project('packed', join(work, filename));
+let packed;
+await attempt('pack and install', () => {
+  const [{ filename }] = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', work], root));
+  packed = project('packed', join(work, filename));
+  return 'done';
+}, 'done');
 const print = ['--input-type=module', '-e', "import { version } from 'pptxkit'; console.log(version)"];
-for (const node of ['22', '24']) {
-  attempt(`packed install, Node ${node}`, () => run('mise', ['x', `node@${node}`, '--', 'node', ...print], packed), version);
+if (packed) {
+  for (const node of ['22', '24']) {
+    await attempt(`packed install, Node ${node}`, () => run('mise', ['x', `node@${node}`, '--', 'node', ...print], packed), version);
+  }
+  await attempt('packed install, Chromium', () => inChromium(packed), version);
 }
-expect('packed install, Chromium', await inChromium(packed), version);
 
 const head = JSON.parse(run('git', ['show', 'HEAD:package.json'], root)).version;
-attempt('git install of HEAD, Node 24', () => {
+await attempt('git install of HEAD, Node 24', () => {
   const dir = project('git', `git+file://${root}`);
   return run('mise', ['x', 'node@24', '--', 'node', ...print], dir);
 }, head);

@@ -3,7 +3,9 @@
 # reach the reviewer as if it were part of the task.
 set -euo pipefail
 
-mkdir -p .review
+# The pull request could carry a .review of its own, with a summary already in it.
+rm -rf .review
+mkdir .review
 author=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .user.login)
 # shellcheck disable=SC2086 # APPROVERS splits into one login per word
 trusted=$(jq -cn '$ARGS.positional' --args "github-actions[bot]" "$author" $APPROVERS)

@@ -62,8 +62,8 @@ def raw_string_end(text, i):
     return len(text) if close < 0 else close + len(delim) + 2
 
 
-BEFORE_REGEX = re.compile(r"(^|[=(,:\[!&|?{};*%~^]|=>|(?<!\+)\+|(?<!-)-|(?<![\w$.])"
-                          r"(return|typeof|case|do|else|in|of|instanceof|void|delete|throw|yield|await))$")
+BEFORE_REGEX = re.compile(r"(^|[=(,:\[&|?{;*%~^]|=>|(?<![\w$)\]])!|(?<!\+)\+|(?<!-)-|(?<![\w$.])"
+                          r"(return|typeof|case|do|else|in|instanceof|void|delete|throw|yield|await))$")
 REGEX = re.compile(r"/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/\w*")
 
 

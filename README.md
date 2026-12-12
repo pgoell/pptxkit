@@ -1,8 +1,10 @@
 # pptxkit
 
-Read, build and change native PowerPoint files from Node. Plain JavaScript, no build step, no Python.
+Read, draw, edit and write slide decks in JavaScript, with native PowerPoint in and out. Plain JavaScript, no build step, no Python.
 
-Work in progress: the package does nothing useful yet. The plan lives in [pgoell/pgoell-claude-tools#399](https://github.com/pgoell/pgoell-claude-tools/issues/399).
+A person and an agent change the same deck. A deck is a folder of JSON files. An imported `.pptx` stays beside them, and the export patches it, so what pptxkit does not understand goes back out as it came in. [The design](https://github.com/pgoell/decks/blob/master/docs/engine-design.md) says why, and lists the order of work.
+
+Work in progress: the package exports only its version so far.
 
 ## Install
 
@@ -22,9 +24,21 @@ Both give the same files. Node 22 or later.
 
 ## Develop
 
+Needs [mise](https://mise.jdx.dev), and Chrome or Chromium for `verify`.
+
 ```sh
-npm test
+mise install      # node 22 and 24, lefthook, cocogitto, jq
+mise run install  # git hooks + dependencies
+mise run test     # node --test on both Nodes
+mise run lint     # biome + tsc on the JSDoc types
+mise run verify   # install the packed package, use it in Node and in Chromium
 ```
+
+The Claude Code hook in `.claude/settings.json` needs `jq` on `PATH` or in mise's global config (`mise use -g jq`): it reads no project's mise config, so the `jq` above does not serve it.
+
+`.claude/settings.json` also turns on [pstack](https://github.com/cursor/plugins/tree/main/pstack), a Claude Code plugin for planning, reviewing and proving changes. Once per machine, run `claude plugin marketplace add cursor/plugins` and, in this repo, `claude plugin install pstack@cursor-plugins --scope project`. Then run `/pstack:setup-pstack` in a session: it writes which model takes which role to `~/.claude/rules/pstack-models.md`, outside the repo.
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org); the `commit-msg` hook checks them with cocogitto.
 
 ## Release
 

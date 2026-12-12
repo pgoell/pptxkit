@@ -1,7 +1,7 @@
 {
   "name": "pptxkit",
   "version": "0.0.0",
-  "description": "Read, build and change native PowerPoint files.",
+  "description": "Read, draw, edit and write slide decks in JavaScript, with native PowerPoint in and out.",
   "license": "MIT",
   "author": "Pascal Göllner",
   "repository": {
@@ -18,5 +18,10 @@
   },
   "scripts": {
     "test": "node --test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^22.20.8",
+    "typescript": "^7.0.2"
   }
 }

@@ -1,0 +1,18 @@
+/.github/ @pgoell
+/scripts/ @pgoell
+/mise.toml @pgoell
+/REVIEW.md @pgoell
+
+/.claude/ @pgoell
+/.config/ @pgoell
+CLAUDE.md @pgoell
+
+/deploy/ @pgoell
+Dockerfile* @pgoell
+compose*.yml @pgoell
+compose*.yaml @pgoell
+
+migrations/ @pgoell
+
+package.json @pgoell
+package-lock.json @pgoell

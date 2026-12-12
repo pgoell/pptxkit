@@ -1,0 +1,55 @@
+[tools]
+# The first one runs everything else. `mise run test` uses both.
+node      = ["24", "22"]
+# Runs scripts/check-comments.
+python    = "3.14"
+lefthook  = "latest"
+cocogitto = "latest"
+jq        = "latest"
+
+[tasks.install]
+description = "Install git hooks and dependencies"
+run = [
+  "lefthook install",
+  "npm install",
+]
+
+[tasks.test]
+description = "Run tests on every supported Node"
+run = [
+  "mise x node@22 -- node --test",
+  "mise x node@24 -- node --test",
+]
+
+[tasks.verify]
+description = "Install the packed package as a user would, then use it in Node and in Chromium"
+run = ".claude/skills/verify/run"
+
+[tasks.lint]
+description = "Lint, format-check and type-check"
+run = [
+  "npx biome check",
+  "npx tsc",
+]
+
+[tasks.fmt]
+description = "Auto-format"
+run = "npx biome format --write"
+
+[tasks.check-commits]
+description = "Verify commits since origin/main are conventional"
+run = '''
+if git rev-parse -q --verify origin/main >/dev/null; then
+  cog check origin/main..HEAD
+else
+  cog check
+fi
+'''
+
+[tasks."repo:apply-settings"]
+description = "Apply GitHub repo + branch-protection settings from .github/*.json, turn on Dependabot security updates"
+run = "bash scripts/apply-github-settings.sh"
+
+[tasks."repo:check-settings"]
+description = "Diff live branch protection against .github/branch-protection.json, check security settings"
+run = "bash scripts/apply-github-settings.sh --check"

@@ -1,3 +1,4 @@
-import { createRequire } from 'node:module';
+import manifest from '../package.json' with { type: 'json' };
 
-export const { version } = createRequire(import.meta.url)('../package.json');
+/** The version of this package. */
+export const version = manifest.version;

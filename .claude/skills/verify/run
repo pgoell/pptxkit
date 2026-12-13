@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { execFile, execFileSync } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { deck } from '../../../test/deck.js';
 
 const root = resolve(import.meta.dirname, '../../..');
 const out = join(root, 'verify-out');
@@ -37,14 +37,27 @@ function project(name, source) {
   return dir;
 }
 
-async function inChromium(dir) {
-  const page = `<!doctype html><script type="importmap">{"imports":{"pptxkit":"/node_modules/pptxkit/src/index.js"}}</script>
-<output>no module ran</output><script type="module">
-const show = (text) => { document.querySelector('output').textContent = text; };
-try { show((await import('pptxkit')).version); } catch (error) { show(String(error)); }
+async function inChromium(dir, script) {
+  const name = ['google-chrome', 'chromium', 'chromium-browser'].find((name) => {
+    try { return run('which', [name]); } catch { return false; }
+  });
+  if (!name) throw new Error('no Chromium on PATH');
+  const page = `<!doctype html><script type="importmap">{"imports":{"pptxkit":"/node_modules/pptxkit/src/index.js","pptxkit/pptx":"/node_modules/pptxkit/src/package/index.js"}}</script>
+<script type="module">
+let result;
+try { result = await (async () => { ${script} })(); } catch (error) { result = String(error); }
+await fetch('/result', { method: 'POST', body: result });
 </script>`;
-  const types = { '.js': 'text/javascript', '.json': 'application/json' };
-  const server = createServer((request, response) => {
+  const types = { '.js': 'text/javascript', '.json': 'application/json', '.pptx': 'application/octet-stream' };
+  let finish;
+  const result = new Promise((resolve) => { finish = resolve; });
+  const server = createServer(async (request, response) => {
+    if (request.url === '/result') {
+      let text = '';
+      for await (const chunk of request) text += chunk;
+      response.end();
+      return finish(text);
+    }
     const file = join(dir, new URL(request.url, 'http://localhost').pathname);
     if (request.url === '/') return response.setHeader('content-type', 'text/html').end(page);
     if (!types[extname(file)] || !existsSync(file)) return response.writeHead(404).end();
@@ -52,24 +65,26 @@ try { show((await import('pptxkit')).version); } catch (error) { show(String(err
     createReadStream(file).pipe(response);
   });
   await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
+  const chrome = spawn(name, [
+    '--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${join(work, 'chrome')}`,
+    '--remote-debugging-port=0', `http://127.0.0.1:${server.address().port}/`,
+  ], { stdio: 'ignore' });
+  const closed = new Promise((resolve) => { chrome.on('close', (code) => resolve(`Chromium stopped with ${code} before the page was done`)); });
+  const timeout = setTimeout(() => finish('the page gave no result in 30 s'), 30_000);
   try {
-    const chrome = ['google-chrome', 'chromium', 'chromium-browser'].find((name) => {
-      try { return run('which', [name]); } catch { return false; }
-    });
-    if (!chrome) return 'no Chromium on PATH';
-    const { stdout } = await promisify(execFile)(chrome, [
-      '--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${join(work, 'chrome')}`,
-      '--virtual-time-budget=5000', '--dump-dom', `http://127.0.0.1:${server.address().port}/`,
-    ], { timeout: 30_000 });
-    return /<output>(.*?)<\/output>/s.exec(stdout)?.[1] ?? 'no <output> in the page';
+    return await Promise.race([result, closed]);
   } finally {
+    clearTimeout(timeout);
+    chrome.kill();
+    await closed;
+    server.closeAllConnections();
     server.close();
   }
 }
 
+rmSync(join(out, 'report.txt'), { force: true });
 const head = JSON.parse(run('git', ['show', 'HEAD:package.json'], root)).version;
 rmSync(work, { recursive: true, force: true });
-rmSync(join(out, 'report.txt'), { force: true });
 mkdirSync(work, { recursive: true });
 
 let packed;
@@ -83,7 +98,19 @@ if (packed) {
   for (const node of ['22', '24']) {
     await attempt(`packed install, Node ${node}`, () => run('mise', ['x', `node@${node}`, '--', 'node', ...print], packed), version);
   }
-  await attempt('packed install, Chromium', () => inChromium(packed), version);
+  await attempt('packed install, Chromium', () => inChromium(packed, "return (await import('pptxkit')).version;"), version);
+
+  writeFileSync(join(packed, 'deck.pptx'), deck());
+  copyFileSync(join(import.meta.dirname, 'round-trip.js'), join(packed, 'round-trip.js'));
+  const oneSlide = 'changed ppt/slides/slide1.xml of 5 parts';
+  const nodeTrip = `import { readFileSync } from 'node:fs'; import * as kit from 'pptxkit/pptx'; import { roundTrip } from './round-trip.js';
+console.log(await roundTrip(kit, readFileSync('deck.pptx')));`;
+  for (const node of ['22', '24']) {
+    await attempt(`round trip, Node ${node}`, () => run('mise', ['x', `node@${node}`, '--', 'node', '--input-type=module', '-e', nodeTrip], packed), oneSlide);
+  }
+  const pageTrip = `const { roundTrip } = await import('/round-trip.js');
+return roundTrip(await import('pptxkit/pptx'), new Uint8Array(await (await fetch('/deck.pptx')).arrayBuffer()));`;
+  await attempt('round trip, Chromium', () => inChromium(packed, pageTrip), oneSlide);
 }
 
 await attempt('git install of HEAD, Node 24', () => {

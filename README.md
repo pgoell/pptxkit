@@ -4,7 +4,16 @@ Read, draw, edit and write slide decks in JavaScript, with native PowerPoint in 
 
 A person and an agent change the same deck. A deck is a folder of JSON files. An imported `.pptx` stays beside them, and the export patches it, so what pptxkit does not understand goes back out as it came in. [The design](https://github.com/pgoell/decks/blob/master/docs/engine-design.md) says why, and lists the order of work.
 
-Work in progress: the package exports only its version so far.
+Work in progress. What works so far is opening a `.pptx` as its parts and saving it, with every part you did not change kept as it was:
+
+```js
+import { openPackage } from 'pptxkit/pptx';
+
+const pptx = await openPackage(bytes);
+const slide = 'ppt/slides/slide1.xml';
+pptx.write(slide, (await pptx.text(slide)).replace('Draft', 'Final'));
+const saved = await pptx.save();
+```
 
 ## Install
 

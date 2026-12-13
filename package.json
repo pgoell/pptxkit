@@ -9,7 +9,10 @@
     "url": "git+https://github.com/pgoell/pptxkit.git"
   },
   "type": "module",
-  "exports": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./pptx": "./src/package/index.js"
+  },
   "files": [
     "src"
   ],
@@ -22,6 +25,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
     "@types/node": "^22.20.8",
+    "fflate": "^0.8.4",
     "typescript": "^7.0.2"
   }
 }

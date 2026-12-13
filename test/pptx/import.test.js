@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseDeck } from 'pptxkit';
-import { importPptx } from 'pptxkit/pptx';
-import { talk, texts } from './talk.js';
+import { importPptx, openPackage } from 'pptxkit/pptx';
+import { set, trip } from './made-up/helpers.js';
+import { talk, texts } from './made-up/talk.js';
 
 const slide1 = 'ppt/slides/slide1.xml';
 
@@ -83,4 +84,19 @@ test('a formula in a text makes the shape foreign, and a width below zero is non
   assert.equal(blocks['s256-3']?.content.type, 'foreign');
   assert.equal(blocks['s256-4']?.box?.w, 0);
   parseDeck(deck);
+});
+
+test('notes with a formula are named, and a slide hidden in other words is hidden', async () => {
+  const { out } = await trip([set('s257', 'notes', [{ runs: [{ text: 'Say' }] }])]);
+  const pptx = await openPackage(out.file);
+  const [notes = ''] = pptx.parts().filter((part) => /notesSlide\d/.test(part));
+  pptx.write(
+    notes,
+    (await pptx.text(notes)).replace('</a:p>', '<a14:m xmlns:a14="urn:a14"/></a:p>'),
+  );
+  const slide = 'ppt/slides/slide2.xml';
+  pptx.write(slide, (await pptx.text(slide)).replace('show="0"', 'show="false"'));
+  const { deck, report } = await importPptx(await pptx.save());
+  assert.equal(deck.slides.s257?.hidden, true);
+  assert.ok(report.some(({ what, slide: id }) => what === 'notes' && id === 's257'));
 });

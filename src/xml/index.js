@@ -16,6 +16,13 @@ export { append, cut, encode, firstTag, tagsOf } from './tags.js';
  * @property {Element[]} children
  */
 
+/** The namespaces that new XML uses, by prefix. */
+export const NAMESPACES = {
+  a: 'http://schemas.openxmlformats.org/drawingml/2006/main',
+  p: 'http://schemas.openxmlformats.org/presentationml/2006/main',
+  r: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+};
+
 /**
  * @param {Record<string, string>} scope
  * @param {Record<string, string>} attributes
@@ -106,10 +113,13 @@ export const written = (text) => encode(text.toWellFormed().replace(/[^\t\n\r\x2
  * @param {string | undefined} value
  */
 function withAttribute(tag, name, value) {
-  const found = new RegExp(`\\s+${name}\\s*=\\s*(?:"[^"]*"|'[^']*')`).exec(tag);
-  const now = value === undefined ? '' : ` ${name}="${written(value)}"`;
-  const at = found?.index ?? /\s*\/?>$/.exec(tag)?.index ?? 0;
-  return tag.slice(0, at) + now + tag.slice(at + (found?.[0].length ?? 0));
+  const old = [...tag.matchAll(/\s+([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)].find(
+    (found) => found[1] === name,
+  );
+  const text = written(value ?? '').replace(/[\t\n\r]/g, (space) => `&#${space.charCodeAt(0)};`);
+  const now = value === undefined ? '' : ` ${name}="${text}"`;
+  const at = old?.index ?? /\s*\/?>$/.exec(tag)?.index ?? 0;
+  return tag.slice(0, at) + now + tag.slice(at + (old?.[0].length ?? 0));
 }
 
 /**
@@ -146,9 +156,15 @@ export class Xml {
    * @param {{ start: number, end: number, by: string }[]} changes
    */
   splice(changes) {
-    let text = this.text;
-    for (const { start, end, by } of changes.toSorted((a, b) => b.start - a.start || b.end - a.end))
-      text = text.slice(0, start) + by + text.slice(end);
+    const pieces = [];
+    let at = 0;
+    for (const { start, end, by } of changes.toSorted(
+      (a, b) => a.start - b.start || a.end - b.end,
+    )) {
+      pieces.push(this.text.slice(at, start), by);
+      at = end;
+    }
+    const text = pieces.join('') + this.text.slice(at);
     this.text = text;
     this.root = parse(text, this.scope);
   }
@@ -179,10 +195,11 @@ export class Xml {
    *
    * @param {Element} element
    * @param {string[]} names
-   * @param {string} by empty to take the child away
+   * @param {string} xml one new element, or nothing to take the child away
    * @param {string[]} order the names of all children, in the order of the schema
    */
-  put(element, names, by, order) {
+  put(element, names, xml, order) {
+    const by = xml && fitted(xml, element.scope);
     const old = element.children.find(({ local }) => names.includes(local));
     if (old) return this.replace(old, by);
     if (!by) return;
@@ -205,7 +222,7 @@ export class Xml {
     return this.text
       .slice(inner, innerEnd)
       .replaceAll('\r\n', '\n')
-      .split(/(<!\[CDATA\[[\s\S]*?\]\]>)/)
+      .split(/(<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->)/)
       .map((piece) =>
         piece.startsWith('<![CDATA[')
           ? piece.slice(9, -3)
@@ -227,6 +244,7 @@ export function declared(xml, wanted, there) {
   const used = new Set();
   for (const { prefix, attributes } of walk(root)) {
     used.add(prefix.slice(0, -1));
+    for (const name of attributes.Requires?.split(/\s+/) ?? []) used.add(name);
     for (const name of Object.keys(attributes))
       if (name.includes(':')) used.add(name.split(':')[0]);
   }
@@ -242,3 +260,14 @@ export function declared(xml, wanted, there) {
   const at = 1 + root.prefix.length + root.local.length;
   return xml.slice(0, at) + names.join('') + xml.slice(at);
 }
+
+/**
+ * New XML for a place in a file, where our prefixes may mean nothing or something else.
+ *
+ * @param {string} xml one element
+ * @param {Record<string, string>} there what is declared at its new place
+ */
+export const fitted = (xml, there) =>
+  Object.entries(NAMESPACES).every(([name, uri]) => there[name] === uri)
+    ? xml
+    : declared(xml, NAMESPACES, there);

@@ -1,4 +1,5 @@
-import { CONTENT, IN_MAIN, kindOf, NAMESPACES, RELATION } from '../ooxml.js';
+import { NAMESPACES } from '../../xml/index.js';
+import { CONTENT, IN_MAIN, kindOf, RELATION } from '../ooxml.js';
 import { notesBody, readXml } from '../read.js';
 import { areParas, isPlain, writeParas } from '../shape/text.js';
 

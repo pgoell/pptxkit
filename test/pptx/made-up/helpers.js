@@ -4,8 +4,8 @@ import { apply } from 'pptxkit';
 import { exportPptx, importPptx, openPackage } from 'pptxkit/pptx';
 import { talk } from './talk.js';
 
-/** @typedef {import('../../src/deck/index.js').Deck} Deck */
-/** @typedef {import('../../src/deck/index.js').Op} Op */
+/** @typedef {import('../../../src/deck/index.js').Deck} Deck */
+/** @typedef {import('../../../src/deck/index.js').Op} Op */
 
 /** The parts of a file, read by a library other than ours. @param {Uint8Array} file */
 export const partsOf = (file) =>

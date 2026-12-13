@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { exportPptx, importPptx } from 'pptxkit/pptx';
-import { add, changedParts, lookOf, partsOf, set, trip } from './helpers.js';
-import { talk, texts } from './talk.js';
+import { add, changedParts, lookOf, partsOf, set, trip } from './made-up/helpers.js';
+import { talk, texts } from './made-up/talk.js';
 
 const slide1 = 'ppt/slides/slide1.xml';
 const before = texts[slide1];

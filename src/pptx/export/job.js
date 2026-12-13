@@ -47,6 +47,13 @@ export class Job {
     this.#pictures = new Map(origin.pictures);
   }
 
+  /** Whether the deck has a block, or a copy of it. @param {string} id */
+  hasBlock = (id) =>
+    Object.values(this.deck.slides).some(
+      ({ blocks }) =>
+        Object.hasOwn(blocks, id) || Object.values(blocks).some(({ src }) => src === id),
+    );
+
   /** The part that lists the slides. `finish` writes it. */
   async main() {
     this.#main ??= await readXml(this.pptx, this.origin.main);
@@ -124,16 +131,16 @@ export class Job {
       write: (address) => {
         if (address.startsWith('#')) {
           const id = address.slice(1);
-          const slide = Object.hasOwn(this.deck.slides, id) && parts.get(id);
+          const slide = Object.hasOwn(this.deck.slides, id) ? parts.get(id) : undefined;
           return slide
             ? {
-                'r:id': this.#link(part, 'slide', { part: slide.part }),
+                id: this.#link(part, 'slide', { part: slide.part }),
                 action: 'ppaction://hlinksldjump',
               }
             : undefined;
         }
-        return /^(https?:\/\/|mailto:|tel:)\S+$/i.test(address)
-          ? { 'r:id': this.#link(part, 'hyperlink', { address }) }
+        return /^(https?:\/\/|mailto:|tel:)[^\s\p{Cc}\p{Cs}\p{Cn}]+$/iu.test(address)
+          ? { id: this.#link(part, 'hyperlink', { address }) }
           : undefined;
       },
       asset: (id) => this.#pictures.get(links().find((each) => each.id === id)?.part ?? ''),

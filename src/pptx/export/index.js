@@ -1,5 +1,5 @@
 import { child, walk } from '../../xml/index.js';
-import { kindOf, linkId, linkIdsOf } from '../ooxml.js';
+import { kindOf, linkId, linkIdsOf, own } from '../ooxml.js';
 import { inOrder, unmoved } from '../order.js';
 import { hashOf, readPresentation, readXml } from '../read.js';
 import { identify, shapesIn } from '../shape/index.js';
@@ -20,6 +20,7 @@ import { writeSlide } from './slide.js';
  * @property {string} part
  * @property {number} [shape] for a block: the id of its shape, and how many before it have the same
  * @property {number} [nth]
+ * @property {string} [src] the imported block that it is, or is a copy of
  *
  * @typedef {object} Exported an exported file, with what `pull` needs to read it back
  * @property {Uint8Array} file
@@ -30,27 +31,51 @@ import { writeSlide } from './slide.js';
  */
 
 /**
- * Whether a slide can go. A link to it would lead nowhere, and PowerPoint then
- * repairs the file.
+ * The slides that a part links to, also from its notes.
+ *
+ * @param {Package} pptx
+ * @param {string} part
+ */
+function slidesFrom(pptx, part) {
+  const partsOf = (/** @type {string} */ from, /** @type {string} */ kind) =>
+    pptx.links(from).flatMap((link) => (link.part && kindOf(link) === kind ? [link.part] : []));
+  return [part, ...partsOf(part, 'notesSlide')].flatMap((from) => partsOf(from, 'slide'));
+}
+
+/**
+ * The slides that the deck has deleted and that must stay all the same: a link
+ * to one that is gone would lead nowhere, and PowerPoint then repairs the file.
  *
  * @param {Job} job
- * @param {string} id
- * @param {string} link the link from the main part
+ * @param {Map<string, string>} links the link from the main part to each slide
+ * @returns {Promise<Map<string, string>>} what holds each of them
  */
-async function holderOf(job, id, link) {
-  const { pptx, origin, deck } = job;
-  const part = origin.parts.get(id)?.part;
-  for (const [other, { part: from }] of origin.parts) {
-    const leads = pptx.links(from).some((each) => kindOf(each) === 'slide' && each.part === part);
-    if (other !== id && (deck.slides[other] || !origin.deck.slides[other]) && leads)
-      return 'A slide';
-  }
-  const { root } = await job.main();
+async function heldSlides({ pptx, origin, deck }, links) {
+  /** @type {Map<string, string>} */
+  const held = new Map();
+  const ids = new Map([...origin.parts].map(([id, { part }]) => [part, id]));
+  const { root } = await readXml(pptx, origin.main);
   const list = child(root, 'sldIdLst');
-  const isNamed = [...walk(root)].some(
-    (each) => each.parent !== list && linkIdsOf(each).some((used) => used.id === link),
+  const named = new Set(
+    [...walk(root)].flatMap((each) =>
+      each.parent === list ? [] : linkIdsOf(each).map(({ id }) => id),
+    ),
   );
-  return isNamed && 'A custom show';
+  for (const [id, link] of links)
+    if (!Object.hasOwn(deck.slides, id) && named.has(link)) held.set(id, 'A custom show');
+
+  const stays = [...origin.parts.keys()].filter(
+    (id) => !links.has(id) || Object.hasOwn(deck.slides, id) || held.has(id),
+  );
+  for (const from of stays) {
+    for (const part of slidesFrom(pptx, origin.parts.get(from)?.part ?? '')) {
+      const id = ids.get(part);
+      if (!id || id === from || Object.hasOwn(deck.slides, id) || held.has(id)) continue;
+      held.set(id, 'A slide');
+      stays.push(id);
+    }
+  }
+  return held;
 }
 
 /**
@@ -99,18 +124,14 @@ function arrangeSections(xml, numbers, ranks) {
  */
 async function dropSlides(job, ids, items) {
   const { origin, deck, pptx } = job;
-  /** @type {string[]} */
-  const kept = [];
-  for (const [i, id] of ids.entries()) {
-    const link = linkId(items[i], 'id') ?? '';
-    const holder = deck.slides[id] ? undefined : await holderOf(job, id, link);
-    if (holder) {
-      const why = `${holder} links to it, so it is still there.`;
-      job.lose({ what: 'deleted slide', slide: id }, why);
-    }
-    if (deck.slides[id] || holder) kept.push(id);
-    else pptx.unlink(origin.main, link);
+  const links = new Map(ids.map((id, i) => [id, linkId(items[i], 'id') ?? '']));
+  const held = await heldSlides(job, links);
+  for (const [id, holder] of held) {
+    const why = `${holder} links to it, so it is still there.`;
+    job.lose({ what: 'deleted slide', slide: id }, why);
   }
+  const kept = ids.filter((id) => Object.hasOwn(deck.slides, id) || held.has(id));
+  for (const id of ids) if (!kept.includes(id)) pptx.unlink(origin.main, links.get(id) ?? '');
   return kept;
 }
 
@@ -159,11 +180,13 @@ function reachable(pptx) {
 async function placesOn({ deck, origin, pptx }, slide, blocks) {
   const part = origin.parts.get(slide)?.part ?? '';
   const shapes = shapesIn(await readXml(pptx, part)).map((shape) => identify(shape).shape);
+  const nodes = deck.slides[slide]?.blocks ?? {};
   return blocks.map((id, i) => {
     const shape = /** @type {number} */ (shapes[i]);
     const nth = shapes.slice(0, i).filter((each) => each === shape).length;
-    const order = deck.slides[slide]?.blocks[id]?.order ?? '';
-    return /** @type {[string, Placed]} */ ([id, { order, part, shape, nth }]);
+    const { order, src } = own(nodes, id) ?? { order: '', src: id };
+    const place = { order, part, shape, nth, ...(typeof src === 'string' && { src }) };
+    return /** @type {[string, Placed]} */ ([id, place]);
   });
 }
 
@@ -187,7 +210,7 @@ export async function exportPptx(deck, assets, file) {
   const map = [];
   for (const [id, { order }] of inOrder(deck.slides)) {
     const part = origin.parts.get(id)?.part;
-    if (!part || !origin.deck.slides[id]) job.lose({ what: 'slide', slide: id });
+    if (!part || !Object.hasOwn(origin.deck.slides, id)) job.lose({ what: 'slide', slide: id });
     else map.push([id, { order, part }], ...(await placesOn(job, id, await writeSlide(job, id))));
   }
   await writeFrame(job);

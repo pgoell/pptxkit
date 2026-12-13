@@ -1,6 +1,6 @@
 import { isObject } from '../../deck/index.js';
-import { child, written } from '../../xml/index.js';
-import { colorXml, kindOf } from '../ooxml.js';
+import { child, fitted, written } from '../../xml/index.js';
+import { colorXml, kindOf, own, RELATION } from '../ooxml.js';
 import { readXml, slotsIn } from '../read.js';
 import { changed, setBox } from '../shape/index.js';
 
@@ -32,7 +32,7 @@ function setColor(xml, name, value) {
   const old = child(xml.root, 'themeElements', 'clrScheme', name)?.children[0];
   const color = typeof value === 'string' && value.startsWith('#') && colorXml(value);
   if (!old || !color) return false;
-  xml.replace(old, color);
+  xml.replace(old, fitted(color, old.parent?.scope ?? {}));
   return true;
 }
 
@@ -65,7 +65,7 @@ async function writeTheme(job, part, before, after) {
     ])) {
       const now = isObject(after[group]) ? after[group] : {};
       for (const name of changed(before[group], now))
-        if (!set(xml, name, now[name])) job.lose({ what: `theme/${group}/${name}` });
+        if (!set(xml, name, own(now, name))) job.lose({ what: `theme/${group}/${name}` });
     }
   });
   for (const name of names)
@@ -109,10 +109,37 @@ async function writeNode(job, kind, id, before, after) {
     }
     const slots = isObject(after.slots) ? after.slots : {};
     for (const key of changed(before.slots, slots)) {
-      if (!writeSlot(xml, key, before.slots[key], slots[key], kind === 'layouts'))
+      if (!writeSlot(xml, key, own(before.slots, key), own(slots, key), kind === 'layouts'))
         lose(`slots/${key}`);
     }
   });
+}
+
+/**
+ * Gives each master a theme of its own before one of them changes: a file can
+ * share one, and a deck says what each master's is.
+ *
+ * @param {Job} job
+ */
+async function splitThemes({ origin, deck, pptx }) {
+  const themeOf = (
+    /** @type {import('../../deck/model.js').Deck} */ from,
+    /** @type {string} */ id,
+  ) => own(from.masters, id)?.theme ?? from.theme;
+  const ids = Object.keys(origin.deck.masters);
+  if (ids.every((id) => changed(themeOf(origin.deck, id), themeOf(deck, id)).length === 0)) return;
+  const used = new Set();
+  for (const id of ids) {
+    const master = origin.parts.get(id);
+    if (!master?.theme) continue;
+    if (used.has(master.theme)) {
+      const old = master.links.find((link) => link.part === master.theme);
+      if (old) pptx.unlink(master.part, old.id);
+      master.theme = await pptx.copy(master.theme, () => true);
+      pptx.link(master.part, old?.type ?? `${RELATION}theme`, { part: master.theme });
+    }
+    used.add(master.theme);
+  }
 }
 
 /**
@@ -124,10 +151,11 @@ export async function writeFrame(job) {
   const { origin, deck, pptx } = job;
   const before = origin.deck;
   const [first] = Object.keys(before.masters);
+  await splitThemes(job);
   await writeTheme(job, origin.parts.get(first ?? '')?.theme, before.theme, deck.theme);
   for (const kind of /** @type {const} */ (['masters', 'layouts'])) {
     for (const id of changed(before[kind], deck[kind])) {
-      const [old, now] = [before[kind][id], deck[kind][id]];
+      const [old, now] = [own(before[kind], id), own(deck[kind], id)];
       if (old && now) await writeNode(job, kind, id, old, now);
       else job.lose({ what: `${kind}/${id}` });
     }

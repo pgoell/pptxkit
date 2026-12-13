@@ -1,6 +1,6 @@
 import { openPackage } from '../package/index.js';
 import { child, walk, Xml } from '../xml/index.js';
-import { kindOf, linkId, linkIdsOf, readColor, toPx } from './ooxml.js';
+import { isOff, kindOf, linkId, linkIdsOf, readColor, toPx } from './ooxml.js';
 import { keysFor } from './order.js';
 import { boxOf, identify, readShape, shapesIn, slotOf } from './shape/index.js';
 import { isPlain, readParas } from './shape/text.js';
@@ -246,25 +246,31 @@ class Reader {
     const slide = /** @type {ReadPart} */ (this.parts.get(id));
     const { xml, links } = slide;
     await this.#name(links);
-    if (child(xml.root, 'timing')) this.report.push({ what: 'animation', why: PLAYS, slide: id });
-    if ([...walk(xml.root)].some(({ local }) => local === 'transition'))
-      this.report.push({ what: 'transition', why: PLAYS, slide: id });
+    const names = new Set([...walk(xml.root)].map(({ local }) => local));
+    if (names.has('timing')) this.report.push({ what: 'animation', why: PLAYS, slide: id });
+    if (names.has('transition')) this.report.push({ what: 'transition', why: PLAYS, slide: id });
     const notes = partOf(links, 'notesSlide');
     if (notes) slide.notes = notes;
     return {
       order,
       layout: this.#ids.get(partOf(links, 'slideLayout') ?? '') ?? '',
-      notes: notes ? await this.#notes(notes) : [],
-      ...(xml.root.attributes.show === '0' && { hidden: true }),
+      notes: notes ? await this.#notes(notes, id) : [],
+      ...(isOff(xml.root.attributes.show) && { hidden: true }),
       blocks: this.#blocks(id, xml, this.#linksFor(links)),
       builds: {},
     };
   }
 
-  /** @param {string} part */
-  async #notes(part) {
+  /** @param {string} part @param {string} slide */
+  async #notes(part, slide) {
     const xml = await readXml(this.pptx, part);
     const body = notesBody(xml);
+    if (body && !isPlain(body))
+      this.report.push({
+        what: 'notes',
+        why: 'They hold a formula, so they stay as they are.',
+        slide,
+      });
     if (!body || !isPlain(body)) return [];
     const paras = readParas(xml, body, this.#linksFor(this.pptx.links(part)));
     return paras.every(({ runs }) => runs.length === 0) ? [] : paras;

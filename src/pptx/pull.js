@@ -1,4 +1,5 @@
 import { diff, same } from '../deck/index.js';
+import { walk, Xml } from '../xml/index.js';
 import { inOrder, rekey } from './order.js';
 import { readPresentation } from './read.js';
 
@@ -23,6 +24,8 @@ import { readPresentation } from './read.js';
 const ADDED =
   'It was added in PowerPoint. The deck takes over only what it knows, so an export from the deck looks plainer.';
 const UNKNOWN = 'It was added in PowerPoint, and a deck cannot hold it.';
+const GROUPED =
+  'It was put into a group in PowerPoint, which a deck cannot hold. The deck keeps it as it was.';
 
 /**
  * Finds for each new item the old one that it is. The surest sign goes first.
@@ -79,9 +82,14 @@ const isSameId = (a, b) => a.shape === b.shape && a.nth === b.nth;
 /** @param {Shape} a @param {Shape} b */
 const canBeSame = (a, b) => a.creationId === undefined || b.creationId === undefined;
 
+/** @param {Shape} a @param {Shape} b */
+const isMarkedSame = (a, b) =>
+  a.creationId !== undefined && a.creationId === b.creationId && isAlike(a, b);
+
 /** @type {((a: Shape, b: Shape) => boolean)[]} */
 const SIGNS = [
-  (a, b) => a.creationId !== undefined && a.creationId === b.creationId,
+  (a, b) => isSameId(a, b) && isMarkedSame(a, b),
+  isMarkedSame,
   (a, b) => isSameId(a, b) && isAlike(a, b) && canBeSame(a, b),
   (a, b) => isSameId(a, b) && isSamePlace(a, b),
   (a, b) => isSamePlace(a, b) && canBeSame(a, b),
@@ -98,7 +106,8 @@ function nameFrames(before, after) {
   /** @type {Map<string, string>} */
   const names = new Map();
   const masters = Object.keys(before.masters);
-  for (const [i, id] of Object.keys(after.masters).entries()) names.set(id, masters[i] ?? id);
+  for (const [i, id] of Object.keys(after.masters).entries())
+    names.set(id, masters[i] ?? crypto.randomUUID());
   const list = (/** @type {Deck} */ deck, /** @type {(id: string) => string | undefined} */ name) =>
     Object.entries(deck.layouts).map(([id, layout], place) => ({
       id,
@@ -107,16 +116,13 @@ function nameFrames(before, after) {
       master: name(layout.master),
     }));
   const olds = list(before, (id) => id);
-  const found = match(
-    olds,
-    list(after, (id) => names.get(id)),
-    [
-      (a, b) => a.master === b.master && a.layout.name === b.layout.name && a.place === b.place,
-      (a, b) => a.master === b.master && a.layout.name === b.layout.name,
-      (a, b) => a.master === b.master && a.place === b.place,
-    ],
-  );
-  for (const [item, old] of found) names.set(item.id, old.id);
+  const news = list(after, (id) => names.get(id));
+  const found = match(olds, news, [
+    (a, b) => a.master === b.master && a.layout.name === b.layout.name && a.place === b.place,
+    (a, b) => a.master === b.master && a.layout.name === b.layout.name,
+    (a, b) => a.master === b.master && a.place === b.place && olds.length === news.length,
+  ]);
+  for (const item of news) names.set(item.id, found.get(item)?.id ?? crypto.randomUUID());
   return names;
 }
 
@@ -156,16 +162,39 @@ function relink(value, names) {
   );
 }
 
+/**
+ * Whether a shape lies in one of these, such as in a new group.
+ *
+ * @param {Shape[]} groups
+ * @returns {(shape: Shape) => boolean}
+ */
+function liesIn(groups) {
+  const marks = new Set();
+  const names = new Set();
+  for (const { text, scope } of groups) {
+    for (const { local, attributes } of walk(new Xml(text, scope).root)) {
+      if (local === 'creationId') marks.add(attributes.id);
+      if (local === 'cNvPr') names.add(`${attributes.id} ${attributes.name ?? ''}`);
+    }
+  }
+  return ({ creationId, shape, block }) =>
+    marks.has(creationId) || names.has(`${shape} ${block.name}`);
+}
+
 /** One pull: the file that went out, and the one that came back. */
 class Pull {
   /** @type {Loss[]} */
   report = [];
-  /** @type {Matched} */
-  matched = { shapes: 0, found: 0, creationIds: 0, kept: 0 };
   /** @type {Map<string, string>} the ids that slides of the edited file get */
   #names = new Map();
   /** @type {Map<string, string>} the deck's ids of what went out, by its place in the file */
   #ids;
+  /** @type {Map<string, Shape[]>} what went out, by the slide's id in the file */
+  #olds = new Map();
+  /** @type {Map<string, Shape[]>} what came back */
+  #news = new Map();
+  /** @type {Map<Shape, Shape>} what each shape that came back was */
+  #was = new Map();
 
   /**
    * @param {Exported} exported
@@ -182,6 +211,39 @@ class Pull {
         id,
       ]),
     );
+    this.#matchShapes();
+  }
+
+  #matchShapes() {
+    const { before, after } = this;
+    for (const id of Object.keys(before.deck.slides))
+      this.#olds.set(
+        id,
+        shapesOn(before, id).filter((shape) => this.#idOf(id, shape)),
+      );
+    for (const id of Object.keys(after.deck.slides)) {
+      const news = shapesOn(after, id);
+      this.#news.set(id, news);
+      for (const [shape, was] of match(this.#olds.get(id) ?? [], news, SIGNS))
+        this.#was.set(shape, was);
+    }
+    const known = new Set(this.#was.values());
+    const gone = [...this.#olds.values()].flat().filter((shape) => !known.has(shape));
+    const fresh = [...this.#news.values()].flat().filter((shape) => !this.#was.has(shape));
+    for (const [shape, was] of match(gone, fresh, [isMarkedSame])) this.#was.set(shape, was);
+  }
+
+  /** @returns {Matched} */
+  get matched() {
+    const olds = [...this.#olds.values()].flat();
+    const pairs = [...this.#was];
+    return {
+      shapes: olds.length,
+      found: pairs.length,
+      creationIds: olds.filter(({ creationId }) => creationId).length,
+      kept: pairs.filter(([shape, was]) => was.creationId && shape.creationId === was.creationId)
+        .length,
+    };
   }
 
   /**
@@ -193,44 +255,54 @@ class Pull {
     return this.#ids.get(`${part} ${shape?.shape} ${shape?.nth}`);
   }
 
+  /** @param {Shape | undefined} shape one that went out */
+  #blockOf = (shape) => shape && this.#idOf(shape.slide, shape);
+
   /** @param {string} id */
   #orderOf = (id) => this.exported.map[id]?.order ?? '';
 
   /** The deck as both files have it, with the deck's own ids. */
   decks() {
     const { before, after, exported } = this;
-    const slides = inOrder(before.deck.slides).map(([id, slide], rank) => ({ id, slide, rank }));
-    const news = inOrder(after.deck.slides).map(([id, slide], rank) => ({ id, slide, rank }));
-    const found = match(slides, news, [(a, b) => a.id === b.id]);
-    for (const item of news) {
-      const old = found.get(item);
-      this.#names.set(item.id, old ? (this.#idOf(old.id) ?? item.id) : crypto.randomUUID());
-    }
+    const ranks = new Map(inOrder(before.deck.slides).map(([id], rank) => [id, rank]));
+    const isDropped = (/** @type {string} */ id) => ranks.has(id) && !this.#idOf(id);
+    const stays = inOrder(after.deck.slides).flatMap(([id]) => (isDropped(id) ? [] : [id]));
+    for (const id of stays)
+      this.#names.set(id, (ranks.has(id) && this.#idOf(id)) || crypto.randomUUID());
     const frames = nameFrames(before.deck, after.deck);
-    const stays = news.filter((item) => !found.has(item) || this.#idOf(found.get(item)?.id ?? ''));
     const keys = rekey(
-      stays.map((item) => {
-        const old = found.get(item);
-        return old && { key: this.#orderOf(this.#idOf(old.id) ?? ''), rank: old.rank };
+      stays.map((id) => {
+        const rank = ranks.get(id);
+        return rank === undefined ? undefined : { key: this.#orderOf(this.#idOf(id) ?? ''), rank };
       }),
     );
     /** @type {Deck['slides']} */
     const was = {};
     /** @type {Deck['slides']} */
     const is = {};
-    for (const { id } of slides) {
+    for (const id of ranks.keys()) {
       const name = this.#idOf(id);
-      if (name) was[name] = this.#was(id, name);
+      if (name) was[name] = this.#before(id, name);
     }
-    for (const [i, item] of stays.entries()) {
-      const name = this.#names.get(item.id) ?? item.id;
-      is[name] = this.#is(item.id, found.get(item)?.id, name, keys[i] ?? '', frames);
-    }
+    for (const [i, id] of stays.entries())
+      is[this.#names.get(id) ?? id] = this.#after(id, keys[i] ?? '', frames);
     const common = { id: exported.deck, version: exported.version };
     return [
       { ...before.deck, ...common, slides: was },
       { ...after.deck, ...common, ...renameFrames(after.deck, frames), slides: is },
     ];
+  }
+
+  /**
+   * A block as it went out.
+   *
+   * @param {Shape} shape
+   * @returns {[string, Block]}
+   */
+  #old(shape) {
+    const id = this.#blockOf(shape) ?? shape.id;
+    const { src: _src, ...look } = shape.block;
+    return [id, { ...look, order: this.#orderOf(id) }];
   }
 
   /**
@@ -240,58 +312,76 @@ class Pull {
    * @param {string} name
    * @returns {Slide}
    */
-  #was(id, name) {
+  #before(id, name) {
     const slide = /** @type {Slide} */ (this.before.deck.slides[id]);
-    /** @type {Slide['blocks']} */
-    const blocks = {};
-    for (const shape of shapesOn(this.before, id)) {
-      const block = this.#idOf(id, shape);
-      if (!block) continue;
-      const { src: _src, ...look } = shape.block;
-      blocks[block] = { ...look, order: this.#orderOf(block) };
-      this.matched.shapes++;
-      if (shape.creationId) this.matched.creationIds++;
-    }
-    return { ...slide, order: this.#orderOf(name), blocks };
+    const blocks = (this.#olds.get(id) ?? []).map((shape) => this.#old(shape));
+    return { ...slide, order: this.#orderOf(name), blocks: Object.fromEntries(blocks) };
   }
 
   /**
    * A slide as it came back.
    *
    * @param {string} id
-   * @param {string | undefined} old
-   * @param {string} name
    * @param {string} order
    * @param {Map<string, string>} frames
    * @returns {Slide}
    */
-  #is(id, old, name, order, frames) {
+  #after(id, order, frames) {
     const slide = /** @type {Slide} */ (this.after.deck.slides[id]);
-    const shapes = shapesOn(this.after, id);
-    const found = match(old === undefined ? [] : shapesOn(this.before, old), shapes, SIGNS);
-    const idOf = (/** @type {Shape | undefined} */ shape) =>
-      shape && old !== undefined ? this.#idOf(old, shape) : undefined;
-    for (const [shape, was] of found) {
-      if (!idOf(was)) continue;
-      this.matched.found++;
-      if (was.creationId && was.creationId === shape.creationId) this.matched.kept++;
-    }
-    if (old === undefined) this.report.push({ what: 'slide', why: ADDED, slide: name });
-    const stays = shapes.filter((shape) =>
-      found.has(shape) ? idOf(found.get(shape)) : this.#canAdd(shape, name),
-    );
+    const name = this.#names.get(id) ?? id;
+    this.#reportSlide(id, name);
+    const shapes = this.#news.get(id) ?? [];
+    const stays = shapes.filter((shape) => this.#was.has(shape) || this.#canAdd(shape, name));
     const keys = rekey(
       stays.map((shape) => {
-        const was = found.get(shape);
-        return was && { key: this.#orderOf(idOf(was) ?? ''), rank: was.rank };
+        const was = this.#was.get(shape);
+        if (was?.slide !== id) return undefined;
+        return { key: this.#orderOf(this.#blockOf(was) ?? ''), rank: was.rank };
       }),
     );
     const blocks = stays.map((shape, i) => {
+      const was = this.#was.get(shape);
+      const block = this.#blockOf(was);
       const { src: _src, ...look } = shape.block;
-      return [idOf(found.get(shape)) ?? crypto.randomUUID(), { ...look, order: keys[i] ?? '' }];
+      const src = was && was.slide !== id ? this.exported.map[block ?? '']?.src : undefined;
+      return [block ?? crypto.randomUUID(), { ...look, ...(src && { src }), order: keys[i] ?? '' }];
     });
     const layout = frames.get(slide.layout) ?? slide.layout;
-    return relink({ ...slide, order, layout, blocks: Object.fromEntries(blocks) }, this.#names);
+    const all = { ...Object.fromEntries(blocks), ...Object.fromEntries(this.#grouped(id, name)) };
+    return relink({ ...slide, order, layout, blocks: all }, this.#names);
+  }
+
+  /**
+   * The blocks of a slide that lie in a new group. The deck keeps them: to
+   * delete them would lose what they say.
+   *
+   * @param {string} id
+   * @param {string} name
+   */
+  #grouped(id, name) {
+    const found = new Set(this.#was.values());
+    const fresh = (this.#news.get(id) ?? []).filter((shape) => !this.#was.has(shape));
+    const isIn = liesIn(fresh.filter(({ block }) => block.content.type === 'foreign'));
+    const olds = (this.#olds.get(id) ?? []).filter((shape) => !found.has(shape) && isIn(shape));
+    return olds.map((shape) => {
+      const [block, node] = this.#old(shape);
+      const { type, label = type } = node.content;
+      this.report.push({ what: label, why: GROUPED, slide: name, block, name: node.name });
+      return /** @type {[string, Block]} */ ([block, node]);
+    });
+  }
+
+  /**
+   * @param {string} id
+   * @param {string} name
+   */
+  #reportSlide(id, name) {
+    if (!this.before.parts.has(id)) this.report.push({ what: 'slide', why: ADDED, slide: name });
+    const plays = (/** @type {Presentation} */ { report }) =>
+      report.flatMap(({ what, slide, block }) => (slide === id && !block ? [what] : []));
+    const old = plays(this.before);
+    for (const what of plays(this.after))
+      if (!old.includes(what)) this.report.push({ what, why: UNKNOWN, slide: name });
   }
 
   /**

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { openPackage } from 'pptxkit/pptx';
-import { deck, parts } from './pptx/parts.js';
+import { deck, parts } from './pptx/made-up/parts.js';
 
 const slide = 'ppt/slides/slide1.xml';
 const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';

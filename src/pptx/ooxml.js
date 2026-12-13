@@ -1,11 +1,6 @@
-/** @typedef {import('../xml/index.js').Element} Element */
+import { NAMESPACES } from '../xml/index.js';
 
-/** The namespaces that new XML uses, by prefix. */
-export const NAMESPACES = {
-  a: 'http://schemas.openxmlformats.org/drawingml/2006/main',
-  p: 'http://schemas.openxmlformats.org/presentationml/2006/main',
-  r: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
-};
+/** @typedef {import('../xml/index.js').Element} Element */
 
 export const RELATION = `${NAMESPACES.r}/`;
 export const CONTENT = 'application/vnd.openxmlformats-officedocument.';
@@ -24,6 +19,30 @@ export const toPx = (emu) => round(Number(emu) / EMU);
 /** @param {number} px */
 export const toEmu = (px) => String(Math.round(px * EMU));
 
+/** The longest length and the widest angle that the format has room for. */
+const MOST = { emu: 27_273_042_316_900, angle: 2 ** 31 - 1 };
+
+/**
+ * Whether a box can be written. A deck checks those of blocks only, and not their size.
+ *
+ * @param {unknown} box
+ */
+export function isWritable(box) {
+  if (typeof box !== 'object' || box === null) return false;
+  const { x, y, w, h, rot = 0 } = /** @type {Record<string, unknown>} */ (box);
+  const isIn = (
+    /** @type {unknown} */ value,
+    /** @type {number} */ unit,
+    /** @type {number} */ most,
+  ) => typeof value === 'number' && Math.abs(value * unit) <= most;
+  return (
+    [x, y, w, h].every((value) => isIn(value, EMU, MOST.emu)) &&
+    Number(w) >= 0 &&
+    Number(h) >= 0 &&
+    isIn(rot, 60_000, MOST.angle)
+  );
+}
+
 /** @param {string | undefined} angle */
 export const toDegrees = (angle) => round(Number(angle ?? 0) / 60_000);
 
@@ -32,6 +51,19 @@ export const toTextPx = (size) => round(Number(size) / 50);
 
 /** @param {string | undefined} value */
 export const toFlag = (value) => value === '1' || value === 'true';
+
+/** @param {string | undefined} value */
+export const isOff = (value) => value === '0' || value === 'false';
+
+/**
+ * A property of an object itself: an id or a field may be called `toString`.
+ *
+ * @template T
+ * @param {Record<string, T>} object
+ * @param {string} name
+ * @returns {T | undefined}
+ */
+export const own = (object, name) => (Object.hasOwn(object, name) ? object[name] : undefined);
 
 /** @param {{ type: string }} link @returns {string} such as `slide` */
 export const kindOf = (link) => link.type.split('/').at(-1) ?? '';

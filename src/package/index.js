@@ -273,6 +273,18 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
   }
 
   /**
+   * Whether a part has this name, or lies where a part of this name would be.
+   *
+   * @param {string} name
+   */
+  function isTaken(name) {
+    const key = nameKey(name);
+    return [...names.keys()].some(
+      (other) => other === key || other.startsWith(`${key}/`) || key.startsWith(`${other}/`),
+    );
+  }
+
+  /**
    * A name like this one that no part has yet: `slide7.xml` for `slide1.xml`.
    *
    * @param {string} name
@@ -280,7 +292,7 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
   function freeName(name) {
     const [, stem = name, end = ''] = /^(.*?)\d*(\.[^./]*)?$/.exec(name) ?? [];
     let number = 1;
-    while (find(`${stem}${number}${end}`)) number++;
+    while (isTaken(`${stem}${number}${end}`)) number++;
     return `${stem}${number}${end}`;
   }
 
@@ -328,12 +340,8 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
         throw new Error(`Not a part name: ${JSON.stringify(name)}`);
       }
       if (find(name)) throw new Error(`There already is a part ${JSON.stringify(name)}`);
-      const key = nameKey(name);
-      for (const other of names.keys()) {
-        if (other.startsWith(`${key}/`) || key.startsWith(`${other}/`)) {
-          throw new Error(`A part cannot lie inside another: ${JSON.stringify(name)}`);
-        }
-      }
+      if (isTaken(name))
+        throw new Error(`A part cannot lie inside another: ${JSON.stringify(name)}`);
       forget(name);
       setType(name, contentType);
       put(name, content);

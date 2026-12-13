@@ -81,5 +81,10 @@ export function rekey(items) {
     const after = kept.findLast((item) => item && item.place > place);
     out.push(stays?.key ?? keyBetween(out.at(-1) ?? '', after?.key));
   }
-  return out;
+  const isOff = (/** @type {number} */ i) =>
+    items[i] === undefined || !kept.some((item) => item?.place === i);
+  const isTight = out.some(
+    (key, i) => isOff(i) && (key <= (out[i - 1] ?? '') || key >= (out[i + 1] ?? `${key}V`)),
+  );
+  return isTight ? keysFor(items.length) : out;
 }

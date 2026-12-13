@@ -4,8 +4,8 @@ import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rm
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import { sample } from '../../../test/deck/sample.js';
-import { deck } from '../../../test/pptx/parts.js';
-import { talk } from '../../../test/pptx/talk.js';
+import { deck } from '../../../test/pptx/made-up/parts.js';
+import { talk } from '../../../test/pptx/made-up/talk.js';
 
 const root = resolve(import.meta.dirname, '../../..');
 const out = join(root, 'verify-out');

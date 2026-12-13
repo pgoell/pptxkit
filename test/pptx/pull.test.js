@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
 import { apply } from 'pptxkit';
 import { exportPptx, importPptx, pull } from 'pptxkit/pptx';
-import { add, assertSound, partsOf, set, trip } from './helpers.js';
-import { talk } from './talk.js';
+import { add, assertSound, partsOf, set, trip } from './made-up/helpers.js';
+import { talk } from './made-up/talk.js';
 
 /**
  * The file as another program writes it: attributes in another order and other
@@ -190,4 +190,116 @@ test('importing what was exported gives the deck again', async () => {
   const { deck } = await importPptx(file);
   const out = await exportPptx(deck, {}, file);
   assert.deepEqual({ ...(await importPptx(out.file)).deck, id: '' }, { ...deck, id: '' });
+});
+
+const picture = (/** @type {string} */ text) => /<p:pic>.*<\/p:pic>/.exec(text)?.[0] ?? '';
+
+test('a copy of a picture does not take the edits of the original', async () => {
+  const { deck, out } = await trip([]);
+  const back = saved(out.file, (text) => {
+    const copy = picture(text)
+      .replace('id="4" name="Logo"', 'id="40" name="Copy"')
+      .replace('x="9525000"', 'x="6350"');
+    return text.replace('<p:pic>', `${copy}<p:pic>`);
+  });
+  const { tx } = await pull(out, back);
+  assert.deepEqual(
+    tx.ops.map(({ t }) => t),
+    ['add'],
+  );
+  assert.deepEqual(apply(deck, tx, []).refused, []);
+});
+
+test('a chart that was moved to another slide is moved, and not lost', async () => {
+  const file = talk();
+  const first = await trip([set('s257-3', 'box/x', 101)], { file });
+  const parts = partsOf(first.out.file);
+  const from = 'ppt/slides/slide2.xml';
+  const to = 'ppt/slides/slide3.xml';
+  const chart = /<p:graphicFrame>.*<\/p:graphicFrame>/.exec(parts[from] ?? '')?.[0] ?? '';
+  const links = 'ppt/slides/_rels/slide3.xml.rels';
+  const link =
+    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>';
+  const { tx, report } = await pull(
+    first.out,
+    zipOf({
+      ...parts,
+      [from]: (parts[from] ?? '').replace(chart, ''),
+      [to]: (parts[to] ?? '').replace('</p:spTree>', `${chart}</p:spTree>`),
+      [links]: (parts[links] ?? '').replace('</Relationships>', `${link}</Relationships>`),
+    }),
+  );
+  assert.deepEqual(report, []);
+  const merged = apply(first.deck, tx, []);
+  assert.deepEqual(merged.refused, []);
+  const out = await exportPptx(merged.deck, {}, file);
+  await assertSound(out.file);
+  const { deck } = await importPptx(out.file);
+  const labels = Object.values(deck.slides).map(
+    ({ blocks }) => Object.values(blocks).filter(({ content }) => content.label === 'chart').length,
+  );
+  assert.deepEqual(labels, [0, 0, 1]);
+});
+
+test('shapes that were grouped stay in the deck, and the report says so', async () => {
+  const { out } = await trip([]);
+  const back = saved(out.file, (text, file) =>
+    !file.endsWith('slide1.xml')
+      ? text
+      : text.replace(
+          picture(text),
+          `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="50" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${picture(text)}</p:grpSp>`,
+        ),
+  );
+  const { tx, report } = await pull(out, back);
+  assert.deepEqual(tx.ops, []);
+  assert.deepEqual(
+    report.map(({ what, block }) => [what, block]),
+    [
+      ['group', undefined],
+      ['image', 's256-4'],
+    ],
+  );
+});
+
+test('a layout that came in between does not take the place of an old one', async () => {
+  const { deck, out } = await trip([]);
+  const parts = partsOf(out.file);
+  const low = parts['ppt/slideLayouts/slideLayout2.xml'] ?? '';
+  const { tx } = await pull(
+    out,
+    zipOf({
+      ...parts,
+      'ppt/slideLayouts/slideLayout1.xml': low,
+      'ppt/slideLayouts/slideLayout2.xml': low.replace('Title low', 'Blank'),
+    }),
+  );
+  const { deck: merged } = apply(deck, tx, []);
+  const names = Object.values(merged.layouts).map(({ name }) => name);
+  assert.deepEqual(names, ['Title low', 'Blank']);
+  assert.equal(merged.layouts[merged.slides.s256?.layout ?? '']?.name, 'Title low');
+});
+
+test('an order without room is made anew, and a new animation is reported', async () => {
+  const { deck, out } = await trip([set('s256-2', 'order', '1'), set('s256-3', 'order', '10')]);
+  const added = picture(partsOf(out.file)['ppt/slides/slide1.xml'] ?? '').replace(
+    'id="4"',
+    'id="60"',
+  );
+  const back = saved(out.file, (text, name) =>
+    name.endsWith('slide1.xml')
+      ? text.replace('</p:sp>', `</p:sp>${added}`)
+      : text
+          .replace('</p:clrMapOvr>', '</p:clrMapOvr><p:timing/>')
+          .replace('show="0"', 'show="false"'),
+  );
+  const { tx, report } = await pull(out, back);
+  assert.ok(!tx.ops.some((op) => op.t === 'set' && op.path === 'hidden'));
+  assert.deepEqual(
+    report.map(({ what }) => what).filter((what) => what === 'animation'),
+    ['animation', 'animation'],
+  );
+  const blocks = Object.values(apply(deck, tx, []).deck.slides.s256?.blocks ?? {});
+  const names = blocks.sort((a, b) => (a.order < b.order ? -1 : 1)).map(({ name }) => name);
+  assert.deepEqual(names.slice(0, 3), ['Title 1', 'Logo', 'Points']);
 });

@@ -1,8 +1,8 @@
-import { child, declared, walk, Xml } from '../../xml/index.js';
-import { kindOf, NAMESPACES, RELATION } from '../ooxml.js';
+import { child, fitted, walk, Xml } from '../../xml/index.js';
+import { kindOf, own, RELATION } from '../ooxml.js';
 import { inOrder } from '../order.js';
 import { areParas, changed, newShape, patchShape, shapesIn } from '../shape/index.js';
-import { copyShape, unglue } from './copy.js';
+import { canCopy, copyShape, unglue } from './copy.js';
 import { writeNotes } from './notes.js';
 import { stopAnimating } from './timing.js';
 
@@ -22,10 +22,6 @@ const shapeIds = (xml) =>
     local === 'cNvPr' && id ? [id] : [],
   );
 
-/** @param {Record<string, string>} scope */
-const lacking = (scope) =>
-  Object.fromEntries(Object.entries(NAMESPACES).filter(([name]) => scope[name] === undefined));
-
 /**
  * Writes the blocks of one slide.
  */
@@ -43,6 +39,7 @@ class SlideWriter {
     this.slide = /** @type {Slide} */ (deck.slides[id]);
     this.xml = new Xml(this.from.xml.text);
     this.scope = child(this.xml.root, 'cSld', 'spTree')?.scope ?? {};
+    this.places = new Map(Object.keys(this.before.blocks).map((block, i) => [block, i]));
     this.links = job.linksFrom(this.from.part);
     this.lastId = Math.max(1, ...shapeIds(this.xml).map(Number).filter(Number.isFinite));
   }
@@ -60,6 +57,12 @@ class SlideWriter {
     this.job.lose({ what, slide: this.id, block, ...named }, why);
   }
 
+  /** @param {string} id a block that was on this slide */
+  old(id) {
+    const text = this.job.origin.shapes.get(id)?.text ?? '';
+    return { text, place: this.places.get(id) ?? -1 };
+  }
+
   /**
    * The shape that a block starts from: its own, a copy of the one it was copied
    * from, or a new one.
@@ -70,13 +73,9 @@ class SlideWriter {
    */
   async start(id, block) {
     const { origin, pptx } = this.job;
-    const own = this.before.blocks[id];
-    if (own?.content.type === block.content.type) {
-      const text = origin.shapes.get(id)?.text ?? '';
-      return { text, place: Object.keys(this.before.blocks).indexOf(id) };
-    }
+    if (own(this.before.blocks, id)?.content.type === block.content.type) return this.old(id);
     const source = typeof block.src === 'string' ? origin.shapes.get(block.src) : undefined;
-    const model = source && origin.deck.slides[source.slide]?.blocks[block.src];
+    const model = source && own(origin.deck.slides[source.slide]?.blocks ?? {}, block.src);
     if (source && model?.content.type === block.content.type) {
       const from = /** @type {ReadPart} */ (origin.parts.get(source.slide));
       const { scope, nextId } = this;
@@ -93,7 +92,8 @@ class SlideWriter {
    */
   startNew(id, block) {
     const { type, asset } = block.content;
-    const picture = type === 'image' ? this.links.picture(String(asset)) : undefined;
+    const picture =
+      type === 'image' && typeof asset === 'string' ? this.links.picture(asset) : undefined;
     if (type === 'image' && !picture) {
       this.lose(id, 'image', 'There is no such picture, or PowerPoint does not show its kind.');
       return undefined;
@@ -106,7 +106,34 @@ class SlideWriter {
     const shape = new Xml(text);
     const name = /** @type {Element} */ (child(shape.root.children[0], 'cNvPr'));
     shape.set(name, { id: String(this.nextId()) });
-    return { text: shape.text, place: -1 };
+    if (own(this.before.blocks, id)) {
+      const why =
+        'It was made anew, so what a deck does not know of it is gone, also its animation.';
+      this.lose(id, 'content/type', why);
+    }
+    return { text: fitted(shape.text, this.scope), place: -1 };
+  }
+
+  /**
+   * The blocks that must stay although the deck has them elsewhere, or has made
+   * something of them that cannot be written.
+   *
+   * @param {Piece[]} pieces
+   */
+  *stuck(pieces) {
+    const { origin } = this.job;
+    const written = new Set(pieces.map(({ id }) => id));
+    for (const id of Object.keys(this.before.blocks)) {
+      if (written.has(id)) continue;
+      const isHere = Object.hasOwn(this.slide.blocks, id);
+      const shape = /** @type {import('../read.js').ReadShape} */ (origin.shapes.get(id));
+      if (isHere) yield id;
+      else if (this.job.hasBlock(id) && !canCopy(shape, this.from)) {
+        const why = 'It would not work on another slide, so it is still here.';
+        this.job.lose({ what: 'moved block', slide: this.id, block: id }, why);
+        yield id;
+      }
+    }
   }
 
   /** @returns {Promise<Piece[]>} */
@@ -114,17 +141,24 @@ class SlideWriter {
     /** @type {Piece[]} */
     const pieces = [];
     for (const [id, block] of inOrder(this.slide.blocks)) {
+      const old = own(this.before.blocks, id);
+      if (old && changed(old, block).every((name) => name === 'order')) {
+        pieces.push({ id, ...this.old(id) });
+        continue;
+      }
       const start = await this.start(id, block);
       if (!start) continue;
-      const { text, place } = start;
-      const isCopy = place < 0;
-      const patched = patchShape(text, { ...NAMESPACES, ...this.scope }, block, this.links, {
+      const text = patchShape(start.text, this.scope, block, this.links, {
         id: await this.job.creationId(id),
-        isCopy,
+        isCopy: start.place < 0,
         lose: (what) => this.lose(id, what),
       });
-      const whole = patched === text && !isCopy ? text : declared(patched, lacking(this.scope), {});
-      pieces.push({ id, text: whole, place });
+      pieces.push({ id, text, place: start.place });
+    }
+    for (const id of this.stuck(pieces)) {
+      const piece = { id, ...this.old(id) };
+      const next = pieces.findIndex(({ place }) => place > piece.place);
+      pieces.splice(next < 0 ? pieces.length : next, 0, piece);
     }
     return pieces;
   }
@@ -162,19 +196,25 @@ class SlideWriter {
     const left = new Set(shapeIds(this.xml));
     const gone = new Set(shapeIds(new Xml(this.from.xml.text)).filter((id) => !left.has(id)));
     if (gone.size > 0) {
-      stopAnimating(this.xml, ({ attributes }) => gone.has(attributes.spid ?? ''));
+      const { waited } = stopAnimating(this.xml, ({ attributes }) =>
+        gone.has(attributes.spid ?? ''),
+      );
+      if (waited) {
+        const why = 'It waited for the animation of a block that is gone.';
+        this.job.lose({ what: 'animation', slide: this.id }, why);
+      }
       unglue(this.xml, (id) => gone.has(id));
     }
     for (const [id, { content }] of Object.entries(this.before.blocks)) {
-      const now = this.slide.blocks[id]?.content.paras;
+      const now = own(this.slide.blocks, id)?.content.paras;
       if (!areParas(now) || now.length >= (content.paras?.length ?? 0)) continue;
       const count = Math.max(1, now.length);
       const shape = String(this.job.origin.shapes.get(id)?.shape);
-      const isPast = stopAnimating(this.xml, (target) => {
+      const { stopped } = stopAnimating(this.xml, (target) => {
         const range = child(target, 'txEl', 'pRg');
         return target.attributes.spid === shape && Number(range?.attributes.end) >= count;
       });
-      if (isPast)
+      if (stopped)
         this.lose(
           id,
           'animation',
@@ -198,7 +238,8 @@ class SlideWriter {
 
   relayout() {
     const { job, slide, from } = this;
-    const layout = job.deck.layouts[slide.layout] && job.origin.parts.get(slide.layout)?.part;
+    const isLayout = Object.hasOwn(job.deck.layouts, slide.layout);
+    const layout = isLayout ? job.origin.parts.get(slide.layout)?.part : undefined;
     if (!layout) return false;
     const old = job.pptx.links(from.part).find((link) => kindOf(link) === 'slideLayout');
     if (old) job.pptx.unlink(from.part, old.id);
@@ -214,10 +255,15 @@ class SlideWriter {
     if (this.xml.text !== from.xml.text) this.tidy();
     await this.settle();
     if (this.xml.text !== from.xml.text) {
-      const used = await job.usedIn(this.xml, job.pptx.links(from.part));
-      for (const id of await job.usedIn(from.xml, from.links))
-        if (!used.has(id) && from.links.some((link) => link.id === id))
-          job.pptx.unlink(from.part, id);
+      const links = job.pptx.links(from.part);
+      const used = await job.usedIn(this.xml, links);
+      const before = await job.usedIn(from.xml, from.links);
+      for (const link of links) {
+        const isNew = !from.links.some(({ id }) => id === link.id);
+        const isNamed = !['slideLayout', 'notesSlide'].includes(kindOf(link));
+        if (isNamed && !used.has(link.id) && (isNew || before.has(link.id)))
+          job.pptx.unlink(from.part, link.id);
+      }
       job.pptx.write(from.part, this.xml.text);
     }
     return pieces.map(({ id }) => id);

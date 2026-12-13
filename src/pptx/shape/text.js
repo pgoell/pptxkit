@@ -1,6 +1,6 @@
 import { isObject, same } from '../../deck/index.js';
-import { child, written, Xml } from '../../xml/index.js';
-import { colorXml, linkId, readColor, toFlag, toTextPx } from '../ooxml.js';
+import { child, fitted, written, Xml } from '../../xml/index.js';
+import { colorXml, linkId, own, readColor, toFlag, toTextPx } from '../ooxml.js';
 
 /**
  * @typedef {import('../../xml/index.js').Element} Element
@@ -20,7 +20,7 @@ import { colorXml, linkId, readColor, toFlag, toTextPx } from '../ooxml.js';
  *
  * @typedef {object} Links what a text needs to know about the part it is in
  * @property {(id: string, action: string | undefined) => string | undefined} read
- * @property {(link: string) => { 'r:id': string, action?: string } | undefined} write
+ * @property {(link: string) => { id: string, action?: string } | undefined} write
  *
  * @typedef {{ run: Run, look: string, start: number, end: number, first: Element }} ReadRun
  * @typedef {{ para: Para, element: Element, runs: ReadRun[] }} ReadPara
@@ -148,7 +148,7 @@ const RUN = {
   bold: (value) => typeof value === 'boolean',
   italic: (value) => typeof value === 'boolean',
   underline: (value) => typeof value === 'boolean',
-  size: (value) => value >= 2 && value <= 8000,
+  size: (value) => typeof value === 'number' && value >= 2 && value <= 8000,
   color: (value) => typeof value === 'string',
   font: (value) => typeof value === 'string',
   link: (value) => typeof value === 'string',
@@ -159,7 +159,7 @@ const RUN = {
 const isRun = (run) =>
   isObject(run) &&
   run.text !== undefined &&
-  Object.entries(run).every(([name, value]) => !Object.hasOwn(RUN, name) || RUN[name]?.(value));
+  Object.entries(run).every(([name, value]) => own(RUN, name)?.(value) ?? true);
 
 /**
  * @param {unknown} paras
@@ -173,13 +173,45 @@ export const areParas = (paras) =>
       Array.isArray(para.runs) &&
       para.runs.every(isRun) &&
       (para.level === undefined || [0, 1, 2, 3, 4, 5, 6, 7, 8].includes(para.level)) &&
-      (para.align === undefined || Object.hasOwn(ALIGN, para.align)),
+      (para.align === undefined ||
+        (typeof para.align === 'string' && Object.hasOwn(ALIGN, para.align))),
   );
 
+/** Above so many comparisons, items between the two ends only pair up in turn. */
+const MOST_COMPARED = 1_000_000;
+
 /**
- * Finds for each new item the old one it comes from. Items that are the same
- * at both ends keep theirs; those between pair up in turn, and one too many
- * takes after the one before it.
+ * The longest row of items that two lists share, as pairs of places.
+ *
+ * @param {number} rows
+ * @param {number} columns
+ * @param {(i: number, j: number) => boolean} is
+ * @returns {[number, number][]}
+ */
+function shared(rows, columns, is) {
+  if (rows * columns > MOST_COMPARED) return [];
+  const width = columns + 1;
+  const lengths = new Uint32Array((rows + 1) * width);
+  const at = (/** @type {number} */ i, /** @type {number} */ j) => lengths[i * width + j] ?? 0;
+  for (let i = rows - 1; i >= 0; i--)
+    for (let j = columns - 1; j >= 0; j--)
+      lengths[i * width + j] = is(i, j)
+        ? at(i + 1, j + 1) + 1
+        : Math.max(at(i + 1, j), at(i, j + 1));
+  /** @type {[number, number][]} */
+  const pairs = [];
+  for (let i = 0, j = 0; i < rows && j < columns; ) {
+    if (is(i, j)) pairs.push([i++, j++]);
+    else if (at(i + 1, j) >= at(i, j + 1)) i++;
+    else j++;
+  }
+  return pairs;
+}
+
+/**
+ * Finds for each new item the old one it comes from. Items that stayed the same
+ * keep theirs. Those between them pair up in turn, and one too many takes after
+ * the one before it.
  *
  * @template Old, New
  * @param {Old[]} olds
@@ -195,12 +227,25 @@ function pair(olds, news, isSame) {
   while (head < most && is(head, head)) head++;
   let tail = 0;
   while (tail < most - head && is(olds.length - 1 - tail, news.length - 1 - tail)) tail++;
-  const shift = olds.length - news.length;
-  const lastBetween = Math.max(olds.length - tail - 1, 0);
-  return news.map((item, i) => {
-    if (i < head) return { item, from: olds[i], isSame: true };
-    if (i >= news.length - tail) return { item, from: olds[i + shift], isSame: true };
-    return { item, from: olds[Math.min(i, lastBetween)], isSame: false };
+  const [rows, columns] = [olds.length - head - tail, news.length - head - tail];
+  const anchors = shared(rows, columns, (i, j) => is(head + i, head + j));
+  const same = new Map(anchors.map(([i, j]) => [head + j, head + i]));
+  for (let i = 0; i < head; i++) same.set(i, i);
+  for (let i = 1; i <= tail; i++) same.set(news.length - i, olds.length - i);
+
+  const stops = [...same.entries()].sort(([a], [b]) => a - b);
+  let next = 0;
+  let ahead = 0;
+  return news.map((item, j) => {
+    const old = same.get(j);
+    if (old !== undefined) {
+      next = old + 1;
+      ahead++;
+      return { item, from: olds[old], isSame: true };
+    }
+    const stop = stops[ahead]?.[1] ?? olds.length;
+    const from = next < stop ? olds[next++] : (olds[next - 1] ?? olds[next]);
+    return { item, from, isSame: false };
   });
 }
 
@@ -240,9 +285,9 @@ const WRITE = {
   link(look, { link }, links, lose) {
     const to = link === undefined ? undefined : links.write(link);
     if (link !== undefined && !to) return lose(`the link ${link}`);
-    look.put(look.root, ['hlinkClick'], to ? '<a:hlinkClick/>' : '', LOOK);
-    const click = child(look.root, 'hlinkClick');
-    if (to && click) look.set(click, to);
+    const action = to?.action ? ` action="${to.action}"` : '';
+    const click = to ? `<a:hlinkClick r:id="${to.id}"${action}/>` : '';
+    look.put(look.root, ['hlinkClick'], click, LOOK);
   },
 };
 
@@ -265,10 +310,11 @@ export const changed = (a, b) =>
  */
 function writeLook(xml, from, run, links, lose) {
   const old = from && child(from.first, 'rPr');
-  const look = new Xml(old ? xml.slice(old) : '<a:rPr/>', xml.scope);
+  const look = new Xml(old ? xml.slice(old) : '<a:rPr/>', from?.first.scope ?? xml.scope);
   look.set(look.root, { err: undefined });
   for (const name of changed(from?.run ?? {}, run)) {
-    if (WRITE[name]) WRITE[name](look, run, links, lose);
+    const write = own(WRITE, name);
+    if (write) write(look, run, links, lose);
     else if (!Object.hasOwn(RUN, name)) lose(`${name} of a text`);
   }
   return look.text === '<a:rPr/>' ? '' : look.text;
@@ -284,15 +330,42 @@ function writeLook(xml, from, run, links, lose) {
 function writeRun(xml, from, run, links, lose) {
   const look = writeLook(xml, from, run, links, lose);
   const text = (/** @type {string} */ value) => `<a:t>${written(value)}</a:t>`;
+  const there = from?.first.parent?.scope ?? xml.scope;
   if (run.field !== undefined) {
     const id = from?.first.attributes.id ?? FIELD_ID;
-    return `<a:fld id="${written(id)}" type="${written(run.field)}">${look}${text(run.text)}</a:fld>`;
+    const para = from?.first.local === 'fld' && child(from.first, 'pPr');
+    const inside = `${look}${para ? xml.slice(para) : ''}${text(run.text)}`;
+    return fitted(
+      `<a:fld id="${written(id)}" type="${written(run.field)}">${inside}</a:fld>`,
+      there,
+    );
   }
   return run.text
     .split(/(\n)/)
     .filter(Boolean)
-    .map((piece) => (piece === '\n' ? `<a:br>${look}</a:br>` : `<a:r>${look}${text(piece)}</a:r>`))
+    .map((piece) =>
+      fitted(piece === '\n' ? `<a:br>${look}</a:br>` : `<a:r>${look}${text(piece)}</a:r>`, there),
+    )
     .join('');
+}
+
+/**
+ * @param {Xml} xml
+ * @param {ReadPara | undefined} from
+ * @param {Para} para
+ * @param {Record<string, string>} scope
+ * @param {Lose} lose
+ * @returns {string} what is set for the whole paragraph, or nothing
+ */
+function writeHead(xml, from, para, scope, lose) {
+  const old = from && child(from.element, 'pPr');
+  const head = new Xml(old ? xml.slice(old) : '<a:pPr/>', scope);
+  for (const name of changed(from?.para ?? {}, para)) {
+    if (name === 'level') setOn(head, 'lvl', para.level ? String(para.level) : undefined);
+    else if (name === 'align') setOn(head, 'algn', para.align && ALIGN[para.align]);
+    else if (name !== 'runs') lose(`${name} of a paragraph`);
+  }
+  return head.text === '<a:pPr/>' ? '' : fitted(head.text, scope);
 }
 
 /**
@@ -303,21 +376,19 @@ function writeRun(xml, from, run, links, lose) {
  * @param {Lose} lose
  */
 function writePara(xml, from, para, links, lose) {
-  const old = from && child(from.element, 'pPr');
   const end = from && child(from.element, 'endParaRPr');
-  const head = new Xml(old ? xml.slice(old) : '<a:pPr/>', xml.scope);
-  const isNew = (/** @type {'level' | 'align'} */ name) => from?.para[name] !== para[name];
-  if (isNew('level')) head.set(head.root, { lvl: para.level ? String(para.level) : undefined });
-  if (isNew('align')) head.set(head.root, { algn: para.align && ALIGN[para.align] });
-  for (const name of Object.keys(para))
-    if (!['runs', 'level', 'align'].includes(name)) lose(`${name} of a paragraph`);
+  const scope = from?.element.scope ?? xml.scope;
   const runs = pair(from?.runs ?? [], para.runs, (a, b) => same(a.run, b)).map((each) =>
     each.isSame && each.from
       ? xml.slice(each.from)
       : writeRun(xml, each.from, each.item, links, lose),
   );
-  const start = head.text === '<a:pPr/>' ? '' : head.text;
-  return `<a:p>${start}${runs.join('')}${end ? xml.slice(end) : ''}</a:p>`;
+  const start = writeHead(xml, from, para, scope, lose);
+  const inside = `${start}${runs.join('')}${end ? xml.slice(end) : ''}`;
+  if (!from) return fitted(`<a:p>${inside}</a:p>`, scope);
+  const { prefix, local } = from.element;
+  const tag = xml.tag(from.element, {}).replace(/\s*\/>$/, '>');
+  return `${tag}${inside}</${prefix}${local}>`;
 }
 
 /**
@@ -337,5 +408,5 @@ export function writeParas(xml, body, paras, links, lose) {
   );
   const start = olds[0]?.element.start ?? body.innerEnd;
   const end = olds.at(-1)?.element.end ?? body.innerEnd;
-  xml.replace({ start, end }, news.join('') || '<a:p/>');
+  xml.replace({ start, end }, news.join('') || fitted('<a:p/>', body.scope));
 }

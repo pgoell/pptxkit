@@ -1,49 +1,86 @@
-import { child, walk } from '../../xml/index.js';
+import { walk } from '../../xml/index.js';
 
 /**
  * @typedef {import('../../xml/index.js').Xml} Xml
  * @typedef {import('../../xml/index.js').Element} Element
  */
 
+/** @param {Xml} xml a slide can have its animation twice, for old and new programs */
+const timingsIn = (xml) => [...walk(xml.root)].filter(({ local }) => local === 'timing');
+
+/** @param {Xml} xml */
+const inTimings = (xml) => timingsIn(xml).flatMap((timing) => [...walk(timing)]);
+
 /**
- * The largest piece of an animation that holds nothing but this target.
+ * What goes if something in an animation goes: the step of a sequence that it
+ * lies in, an entry of the build list, or all of the animation.
  *
  * @param {Element} target
  */
-function effectOf(target) {
-  let effect = target;
-  while (effect.parent && effect.parent.local !== 'childTnLst') effect = effect.parent;
-  while (effect.parent?.children.length === 1) {
-    const node = effect.parent.parent?.parent;
-    if (effect.parent.local !== 'childTnLst' || !node?.parent) break;
-    effect = node;
+function stepOf(target) {
+  let step = target;
+  while (step.parent && step.local !== 'timing') {
+    if (step.parent.local === 'childTnLst' || step.parent.local === 'bldLst') return step;
+    step = step.parent;
   }
-  return effect;
+  return step;
 }
 
+/** @param {Element} element */
+const isEmptyList = ({ local, children }) =>
+  (local === 'childTnLst' || local === 'bldLst') && children.length === 0;
+
 /**
- * Takes the animation of some shapes out of a slide. The rest plays as before.
+ * Takes steps out of an animation, and then what they leave empty.
  *
- * @param {Xml} xml a slide
- * @param {(target: Element) => boolean} isGone asked for each `spTgt` and each entry of the build list
+ * @param {Xml} xml
+ * @param {(element: Element) => boolean} isGone
  * @returns {boolean} whether there was any
  */
-export function stopAnimating(xml, isGone) {
+function cutSteps(xml, isGone) {
   let found = false;
   for (;;) {
-    const timing = child(xml.root, 'timing');
-    const target = [...walk(timing)].find(
-      (each) => each.attributes.spid !== undefined && isGone(each),
+    const steps = new Set(
+      inTimings(xml).flatMap((each) => {
+        if (isEmptyList(each)) return each.local === 'bldLst' ? [each] : [stepOf(each)];
+        return isGone(each) ? [stepOf(each)] : [];
+      }),
     );
-    if (!timing || !target) return found;
+    if (steps.size === 0) return found;
     found = true;
-    const list = target.parent;
-    if (list?.local === 'bldLst') {
-      xml.replace(list.children.length === 1 ? list : target, '');
-      continue;
-    }
-    const effect = effectOf(target);
-    const isAll = !effect.parent || effect.parent.local === 'tnLst' || effect === timing;
-    xml.replace(isAll ? timing : effect, '');
+    const isInside = (/** @type {Element} */ step) => {
+      for (let each = step.parent; each; each = each.parent) if (steps.has(each)) return true;
+      return false;
+    };
+    const outer = [...steps].filter((step) => !isInside(step));
+    xml.splice(outer.map(({ start, end }) => ({ start, end, by: '' })));
+  }
+}
+
+/** @param {Xml} xml */
+const timersIn = (xml) =>
+  new Set(
+    inTimings(xml).flatMap(({ local, attributes: { id } }) => (local === 'cTn' && id ? [id] : [])),
+  );
+
+/**
+ * Takes the animation of some shapes out of a slide, and the effects that wait
+ * for it. The rest plays as before.
+ *
+ * @param {Xml} xml a slide
+ * @param {(target: Element) => boolean} isGone asked for each target and each entry of the build list
+ * @returns {{ stopped: boolean, waited: boolean }} `waited`: whether an effect of another shape went too
+ */
+export function stopAnimating(xml, isGone) {
+  const timers = timersIn(xml);
+  const stopped = cutSteps(xml, (each) => each.attributes.spid !== undefined && isGone(each));
+  let waited = false;
+  for (let left = timersIn(xml); ; left = timersIn(xml)) {
+    const isWaiting = cutSteps(
+      xml,
+      ({ local, attributes: { val = '' } }) => local === 'tn' && timers.has(val) && !left.has(val),
+    );
+    if (!isWaiting) return { stopped, waited };
+    waited = true;
   }
 }

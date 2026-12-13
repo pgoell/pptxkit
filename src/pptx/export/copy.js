@@ -85,6 +85,30 @@ async function copyLinks(pptx, elements, links, to) {
 }
 
 /**
+ * Whether a copy of a shape would work. An embedded object names things outside
+ * its slide, and a link can lead nowhere.
+ *
+ * @param {Element[]} elements
+ * @param {Link[]} links
+ */
+const canCopyAll = (elements, links) =>
+  elements.every(
+    (element) =>
+      element.local !== 'oleObj' &&
+      element.local !== 'control' &&
+      linkIdsOf(element).every(({ id }) =>
+        links.some((link) => link.id === id && (link.external || link.part)),
+      ),
+  );
+
+/**
+ * @param {ReadShape} shape
+ * @param {ReadPart} from the slide it is on
+ */
+export const canCopy = (shape, from) =>
+  canCopyAll([...walk(new Xml(shape.text, shape.scope).root)], from.links);
+
+/**
  * A copy of an imported shape for a slide, with its own copy of what it links to.
  *
  * @param {Package} pptx
@@ -96,10 +120,7 @@ async function copyLinks(pptx, elements, links, to) {
 export async function copyShape(pptx, shape, from, to) {
   const xml = new Xml(shape.text, shape.scope);
   const elements = [...walk(xml.root)];
-  if (elements.some(({ local }) => local === 'oleObj' || local === 'control')) return undefined;
-  const works = (/** @type {{ id: string }} */ { id }) =>
-    from.links.some((link) => link.id === id && (link.external || link.part));
-  if (!elements.every((element) => linkIdsOf(element).every(works))) return undefined;
+  if (!canCopyAll(elements, from.links)) return undefined;
   const links = await copyLinks(pptx, elements, from.links, to.part);
   const ids = new Map();
   for (const { local, attributes } of elements)

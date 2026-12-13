@@ -1,5 +1,15 @@
-import { child, walk, Xml } from '../../xml/index.js';
-import { colorXml, linkId, readColor, toDegrees, toEmu, toFlag, toPx } from '../ooxml.js';
+import { child, fitted, walk, Xml } from '../../xml/index.js';
+import {
+  colorXml,
+  isWritable,
+  linkId,
+  own,
+  readColor,
+  toDegrees,
+  toEmu,
+  toFlag,
+  toPx,
+} from '../ooxml.js';
 import { PRESETS } from './presets.js';
 import { areParas, changed, isPlain, readParas, writeParas } from './text.js';
 
@@ -237,7 +247,7 @@ export function setBox(xml, find, box) {
   const versions = versionsOf(find());
   const isInSlot = versions.every((version) => slotOf(version) && child(version, 'spPr'));
   const canHave = versions.every((version) => child(version, 'spPr') || boxOf(version));
-  if (versions.length === 0 || !canHave || (!box && !isInSlot)) return false;
+  if (versions.length === 0 || !canHave || (box ? !isWritable(box) : !isInSlot)) return false;
   each(find, (version) => {
     const holder = () => /** @type {Element} */ (holderOf(version()));
     const frame = () => /** @type {Element} */ (child(holder(), 'xfrm'));
@@ -260,19 +270,30 @@ export function setBox(xml, find, box) {
  *
  * @param {Xml} xml one shape
  * @param {string} id
- * @param {boolean} isCopy whether an id that it has belongs to another shape
+ * @param {boolean} isCopy whether the ids in it belong to another shape
  */
 function mark(xml, id, isCopy) {
+  if (isCopy) {
+    const olds = [...walk(xml.root)].filter(({ local }) => local === 'creationId');
+    const own = creationOf(/** @type {Element} */ (versionsOf(xml.root)[0]));
+    const part = (/** @type {number} */ i) => (i + 1).toString(16).padStart(4, '0').toUpperCase();
+    xml.splice(
+      olds.map((old, i) => {
+        const its =
+          old.attributes.id === own?.attributes.id ? id : id.replace(/....}$/, `${part(i)}}`);
+        return { start: old.start, end: old.inner, by: xml.tag(old, { id: its }) };
+      }),
+    );
+  }
   each(
     () => xml.root,
     (version) => {
       const name = () => /** @type {Element} */ (nameOf(version()));
-      const old = creationOf(version());
-      if (old) return isCopy && xml.set(old, { id });
+      if (creationOf(version())) return;
       const ext = `<a:ext uri="${CREATION}"><a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="${id}"/></a:ext>`;
       const list = child(name(), 'extLst');
       if (list && list.innerEnd > list.inner)
-        xml.replace({ start: list.innerEnd, end: list.innerEnd }, ext);
+        xml.replace({ start: list.innerEnd, end: list.innerEnd }, fitted(ext, list.scope));
       else xml.put(name(), ['extLst'], `<a:extLst>${ext}</a:extLst>`, IN_NAME);
     },
   );
@@ -286,10 +307,11 @@ function mark(xml, id, isCopy) {
  */
 const CONTENT = {
   paras(xml, value, links, lose) {
-    if (xml.root.local !== 'sp' || !areParas(value)) return false;
+    const paras = value ?? [];
+    if (xml.root.local !== 'sp' || !areParas(paras)) return false;
     const empty = '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody>';
     if (!child(xml.root, 'txBody')) xml.put(xml.root, ['txBody'], empty, IN_SHAPE);
-    writeParas(xml, /** @type {Element} */ (child(xml.root, 'txBody')), value, links, lose);
+    writeParas(xml, /** @type {Element} */ (child(xml.root, 'txBody')), paras, links, lose);
     return true;
   },
   fill(xml, value) {
@@ -364,10 +386,10 @@ export function patchShape(text, scope, to, links, { id, isCopy, lose }) {
   const xml = new Xml(text, scope);
   const from = readShape(xml, xml.root, links);
   for (const name of changed(from, to)) {
-    if (!ELSEWHERE.includes(name) && !BLOCK[name]?.(xml, to[name])) lose(name);
+    if (!ELSEWHERE.includes(name) && !own(BLOCK, name)?.(xml, to[name])) lose(name);
   }
   for (const name of changed(from.content, to.content)) {
-    if (!CONTENT[name]?.(xml, to.content[name], links, lose)) lose(`content/${name}`);
+    if (!own(CONTENT, name)?.(xml, to.content[name], links, lose)) lose(`content/${name}`);
   }
   if (isCopy || xml.text !== text) mark(xml, id, isCopy);
   return xml.text;
@@ -381,8 +403,13 @@ export function patchShape(text, scope, to, links, { id, isCopy, lose }) {
  * @returns {string | undefined} undefined if no shape can be made for it
  */
 export function newShape({ slot, box, content }, picture) {
-  const isSlot = slot && SLOTS.test(slot.type) && Number.isInteger(slot.idx) && slot.idx >= 0;
-  if (!isSlot && !box) return undefined;
+  const isSlot =
+    typeof slot?.type === 'string' &&
+    SLOTS.test(slot.type) &&
+    Number.isInteger(slot.idx) &&
+    slot.idx >= 0 &&
+    slot.idx < 2 ** 32;
+  if (!isSlot && !isWritable(box)) return undefined;
   const place = isSlot
     ? `<p:nvPr><p:ph type="${slot.type}" idx="${slot.idx}"/></p:nvPr>`
     : '<p:nvPr/>';

@@ -204,3 +204,18 @@ test('a marked chart that moved is not taken for one that took its place', async
   );
   assert.deepEqual(whats({ report }), ['chart']);
 });
+
+test('a refused replacement keeps its animation when another shape changes', async () => {
+  const { out, parts } = await trip([
+    set('s256-3', 'content', { type: 'widget' }),
+    set('s256-2', 'name', 'Other'),
+  ]);
+  assert.deepEqual(whats(out), ['widget']);
+  assert.equal(parts[slide1]?.match(/presetID/g)?.length, 3);
+});
+
+test('a namespace that a file declares and does not use does not make it Strict', async () => {
+  const strict = 'xmlns:s="http://purl.oclc.org/ooxml/presentationml/main"';
+  const text = texts[main].replace('<p:presentation ', `<p:presentation ${strict} `);
+  assert.equal((await importPptx(talk({ [main]: text }))).deck.title, 'A talk');
+});

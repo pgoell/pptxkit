@@ -48,7 +48,7 @@ export class Job {
   }
 
   /** Whether a slide of the deck goes into the file. @param {string} slide */
-  isWritten = (slide) =>
+  goesOut = (slide) =>
     Object.hasOwn(this.deck.slides, slide) && Object.hasOwn(this.origin.deck.slides, slide);
 
   /**
@@ -160,7 +160,7 @@ export class Job {
       write: (address) => {
         if (address.startsWith('#')) {
           const id = address.slice(1);
-          const slide = this.isWritten(id) ? parts.get(id) : undefined;
+          const slide = this.goesOut(id) ? parts.get(id) : undefined;
           return slide
             ? {
                 id: this.#link(part, 'slide', { part: slide.part }),

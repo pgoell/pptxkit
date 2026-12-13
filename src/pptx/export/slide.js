@@ -130,7 +130,7 @@ class SlideWriter {
       if (isHere) yield id;
       const others = isHere ? [] : this.job.slidesWith(id);
       if (others.length === 0) continue;
-      const isGone = !others.some((slide) => this.job.isWritten(slide));
+      const isGone = !others.some((slide) => this.job.goesOut(slide));
       if (isGone || !canCopy(shape, this.from)) {
         const why = isGone
           ? 'The slide it was moved to cannot be written, so it is still here.'
@@ -213,7 +213,12 @@ class SlideWriter {
     for (const [id, { content }] of Object.entries(this.before.blocks)) {
       const block = own(this.slide.blocks, id);
       const now = block?.content.paras ?? [];
-      if (!block || !areParas(now) || now.length >= (content.paras?.length ?? 0)) continue;
+      if (
+        block?.content.type !== content.type ||
+        !areParas(now) ||
+        now.length >= (content.paras?.length ?? 0)
+      )
+        continue;
       const count = Math.max(1, now.length);
       const shape = String(this.job.origin.shapes.get(id)?.shape);
       const { stopped } = stopAnimating(this.xml, (target) => {

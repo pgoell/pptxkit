@@ -78,10 +78,8 @@ test('a locked block changes only if the transaction names it', () => {
     assert.deepEqual(s.log[0]?.tx.unlock, ['b2']);
   }
   const s = new Session(kit);
-  assert.deepEqual(
-    s.apply(txOf('agent', 0, [set('s1', 'locked', true), set('s1', 'order', 'x')])),
-    [],
-  );
+  s.apply(txOf('agent', 0, [set('s1', 'locked', true)]));
+  assert.deepEqual(s.apply(txOf('agent', 1, [set('s1', 'order', 'x')])), []);
 });
 
 test('a write to a deleted block is refused', () => {

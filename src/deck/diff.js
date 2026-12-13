@@ -16,11 +16,11 @@ const WHOLE = ['box'];
  * @param {unknown} before
  * @param {unknown} after
  */
-const canMerge = (path, before, after) =>
-  isObject(before) &&
-  isObject(after) &&
-  before.type === after.type &&
-  !WHOLE.includes(joinPath(path));
+function canMerge(path, before, after) {
+  if (!isObject(after) || WHOLE.includes(joinPath(path))) return false;
+  if (before === undefined) return after.type === undefined && Object.keys(after).length > 0;
+  return isObject(before) && before.type === after.type;
+}
 
 /**
  * @param {string} id
@@ -35,7 +35,7 @@ function* properties(id, path, a, b, skip) {
     const [before, after] = [at(a, [key]), at(b, [key])];
     if (skip.includes(key) || same(before, after)) continue;
     const here = [...path, key];
-    if (canMerge(here, before, after)) yield* properties(id, here, before, after, []);
+    if (canMerge(here, before, after)) yield* properties(id, here, before ?? {}, after, []);
     else yield { t: 'set', id, path: joinPath(here), ...(after !== undefined && { value: after }) };
   }
 }

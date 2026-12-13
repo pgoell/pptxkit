@@ -1,69 +1,20 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import {
-  appendFileSync,
-  cpSync,
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { createDeck, openDeck } from 'pptxkit/node';
 import { sample, txOf } from '../deck/sample.js';
-
-const root = mkdtempSync(join(tmpdir(), 'pptxkit-'));
-after(() => rmSync(root, { recursive: true }));
-
-let count = 0;
-async function newFolder() {
-  const dir = join(root, String(++count));
-  const deck = sample();
-  deck.slides.s3 = { order: 'c', layout: 'l1', blocks: {}, builds: {} };
-  return { dir, host: await createDeck(dir, deck) };
-}
-
-/** @param {string} dir @param {string} file @returns {any} */
-const json = (dir, file) => JSON.parse(readFileSync(join(dir, file), 'utf8'));
-
-/** @param {string} dir @param {string} file @param {(value: any) => void} change */
-function edit(dir, file, change) {
-  const value = json(dir, file);
-  change(value);
-  writeFileSync(join(dir, file), JSON.stringify(value, null, 2));
-}
-
-/** @param {string} dir */
-const bytes = (dir) =>
-  Object.fromEntries(
-    ['deck.json', ...readdirSync(join(dir, 'slides')).map((name) => `slides/${name}`)].map(
-      (file) => [file, readFileSync(join(dir, file), 'utf8')],
-    ),
-  );
-
-/** The files say exactly what the deck says. @param {string} dir @param {any} deck */
-function assertFilesMatch(dir, deck) {
-  const { slides, version, ...main } = deck;
-  assert.deepEqual(json(dir, 'deck.json'), { version, ...main });
-  assert.deepEqual(
-    readdirSync(join(dir, 'slides')).sort(),
-    Object.keys(slides)
-      .map((id) => `${id}.json`)
-      .sort(),
-  );
-  for (const [id, slide] of Object.entries(slides)) {
-    const { version: _, ...value } = json(dir, `slides/${id}.json`);
-    assert.deepEqual(value, slide);
-  }
-}
-
-const box = { x: 1, y: 2, w: 3, h: 4 };
-const move = (/** @type {number} */ base) =>
-  txOf('ann', base, [{ t: 'set', id: 'b1', path: 'box', value: box }]);
+import {
+  assertFilesMatch,
+  box,
+  bytes,
+  changeIn,
+  edit,
+  json,
+  move,
+  newFolder,
+  root,
+} from './helpers.js';
 
 test('an agent edits an old copy of a slide while a person moves a block on it', async () => {
   const { dir, host } = await newFolder();
@@ -168,7 +119,7 @@ test('a file that cannot be read is left alone, and the rest goes on', async () 
   for (const text of [
     '{"order": "a", "blo',
     '{"order":"a"}',
-    JSON.stringify({ ...copy, version: 99 }),
+    JSON.stringify({ ...copy, version: '99-0a0a0a0a' }),
     '[]',
     'null',
   ]) {
@@ -225,26 +176,23 @@ test('a folder without its log, as from git, opens; one from a newer pptxkit doe
   });
   await assert.rejects(openDeck(dir), /format 2/);
   await assert.rejects(openDeck(join(root, 'nothing')), /No deck in/);
+  assert.ok(!existsSync(join(root, 'nothing')));
   await assert.rejects(createDeck(dir, sample()), /already is a deck|format 2/);
 });
 
-test('an edit that is saved while the deck is being written is not written over', async () => {
-  const { dir, host } = await newFolder();
-  await host.apply(txOf('ann', 0, [{ t: 'set', id: 's3', path: 'notes', value: ['x'] }]));
-  const { status, stderr } = spawnSync(
-    process.execPath,
-    [
-      '--import',
-      join(import.meta.dirname, 'interrupt.js'),
-      join(import.meta.dirname, 'change.js'),
-      dir,
-    ],
-    { env: { ...process.env, EDIT: join(dir, 'slides/s1.json') }, encoding: 'utf8' },
-  );
-  assert.equal(status, 0, stderr);
-  const { blocks } = /** @type {any} */ ((await host.read()).slides.s1);
-  assert.deepEqual([blocks.b1.order, blocks.b3.content.asset], ['new', 'agent.png']);
-});
+for (const AT of ['log.jsonl', 'draft']) {
+  test(`an edit saved just before ${AT} is written is not written over`, async () => {
+    const { dir, host } = await newFolder();
+    await host.apply(txOf('ann', 0, [{ t: 'set', id: 's3', path: 'notes', value: ['x'] }]));
+    const { status, stderr } = changeIn('interrupt.js', dir, {
+      AT,
+      EDIT: join(dir, 'slides/s1.json'),
+    });
+    assert.equal(status, 0, stderr);
+    const { blocks } = /** @type {any} */ ((await host.read()).slides.s1);
+    assert.deepEqual([blocks.b1.order, blocks.b3.content.asset], ['new', 'agent.png']);
+  });
+}
 
 test('a file that already says what the deck says is brought to its version', async () => {
   const { dir, host } = await newFolder();
@@ -281,7 +229,7 @@ test('many changes at once, through two hosts, all land', async () => {
   );
   const deck = await (await openDeck(dir)).read();
   assert.equal(deck.version, 130);
-  assert.equal(json(dir, '.deck/snapshot.json').version, 100);
+  assert.equal(json(dir, '.deck/snapshot.json').deck.version, 100);
   for (let i = 0; i < 130; i++) assert.equal(deck.slides.s2?.[`n${i}`], i);
   assertFilesMatch(dir, deck);
   assert.deepEqual((await host.undo(1, 'a0')).refused, []);
@@ -297,16 +245,7 @@ test('a save killed at any point is whole again at the next open', {
   for (let dieAt = 1; ; dieAt++) {
     const copy = join(root, `die${dieAt}`);
     cpSync(dir, copy, { recursive: true });
-    const { status, signal, stderr } = spawnSync(
-      process.execPath,
-      [
-        '--import',
-        join(import.meta.dirname, 'die.js'),
-        join(import.meta.dirname, 'change.js'),
-        copy,
-      ],
-      { env: { ...process.env, DIE_AT: String(dieAt) }, encoding: 'utf8' },
-    );
+    const { status, signal, stderr } = changeIn('die.js', copy, { DIE_AT: String(dieAt) });
     assert.ok(signal === 'SIGKILL' || status === 0, stderr);
     const deck = await (await openDeck(copy)).read();
     if (deck.version === 1) assert.deepEqual(deck, before);
@@ -321,6 +260,25 @@ test('a save killed at any point is whole again at the next open', {
     seen[deck.version === 1 ? 'before' : 'after']++;
   }
   assert.ok(seen.before > 5 && seen.after > 5, JSON.stringify(seen));
+});
+
+test('a first open killed at any point can be done again', { timeout: 120_000 }, async () => {
+  const { dir, host } = await newFolder();
+  await host.apply(txOf('ann', 0, [{ t: 'set', id: 's3', path: 'notes', value: ['x'] }]));
+  const before = await host.read();
+  rmSync(join(dir, '.deck'), { recursive: true });
+  for (let dieAt = 1; ; dieAt++) {
+    const copy = join(root, `first${dieAt}`);
+    cpSync(dir, copy, { recursive: true });
+    const { status, signal, stderr } = changeIn('die.js', copy, { DIE_AT: String(dieAt) });
+    assert.ok(signal === 'SIGKILL' || status === 0, stderr);
+    const again = await openDeck(copy);
+    assert.deepEqual((await again.sync()).problems, []);
+    const deck = await again.read();
+    if (deck.version === 1) assert.deepEqual(deck, before);
+    assertFilesMatch(copy, deck);
+    if (status === 0) break;
+  }
 });
 
 test('a last log line that was cut off is dropped, and the log goes on', async () => {

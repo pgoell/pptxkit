@@ -117,8 +117,9 @@ export const kindAt = (path) => /** @type {Kind} */ (path.at(-2) ?? 'deck');
 export function* nodesIn(kind, id, node) {
   yield { kind, id, node };
   for (const child of childrenOf(kind)) {
-    for (const [childId, value] of Object.entries(node[child]))
-      yield* nodesIn(child, childId, value);
+    const children = at(node, [child]);
+    if (!isObject(children)) continue;
+    for (const [childId, value] of Object.entries(children)) yield* nodesIn(child, childId, value);
   }
 }
 
@@ -134,18 +135,24 @@ const isBox = (box) =>
   isSize(box.h) &&
   (box.rot === undefined || Number.isFinite(box.rot));
 
+/** A deck folder writes fields of these names into its files, so a node cannot have its own. */
+const isFree = (/** @type {unknown} */ value) => value === undefined;
+
 /** @type {Record<Kind, [field: string, wanted: string, test: (value: unknown) => boolean][]>} */
 const RULES = {
   deck: [
     ['title', 'a text', isText],
     ['size', 'a width and a height', (size) => isObject(size) && isSize(size.w) && isSize(size.h)],
     ['theme', 'an object', isObject],
+    ['unlock', 'free for use: a deck folder needs the name', isFree],
   ],
   masters: [],
   layouts: [],
   slides: [
     ['order', 'a text', isText],
     ['layout', 'the id of a layout', isText],
+    ['version', 'free for use: a deck folder needs the name', isFree],
+    ['unlock', 'free for use: a deck folder needs the name', isFree],
   ],
   blocks: [
     ['order', 'a text', isText],
@@ -208,6 +215,9 @@ export function problemInside(kind, id, node, isTaken) {
   return undefined;
 }
 
+/** A deck of a format that only a later pptxkit knows. */
+export class NewerFormat extends Error {}
+
 /**
  * Checks a deck that comes from outside, such as a file. Fields it does not know stay.
  *
@@ -217,7 +227,7 @@ export function problemInside(kind, id, node, isTaken) {
 export function parseDeck(value) {
   if (!isObject(value)) throw new Error('Not a deck: it is not an object');
   if (Number.isInteger(value.schema) && value.schema > SCHEMA) {
-    throw new Error(
+    throw new NewerFormat(
       `This deck has format ${value.schema}, and this pptxkit knows up to ${SCHEMA}. Update pptxkit.`,
     );
   }

@@ -1,16 +1,19 @@
+import { renameSync } from 'node:fs';
 import { link, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { uptime } from 'node:os';
 import { dirname } from 'node:path';
+import { threadId } from 'node:worker_threads';
 
 /** @param {unknown} error */
 const codeOf = (error) => /** @type {NodeJS.ErrnoException} */ (error).code;
 
 /**
  * @param {string} path
- * @returns {Promise<string | undefined>} undefined if there is no such file
+ * @returns {Promise<string | undefined>} undefined if there is no such file; throws if it is not UTF-8
  */
 export async function readText(path) {
   try {
-    return await readFile(path, 'utf8');
+    return new TextDecoder('utf-8', { fatal: true }).decode(await readFile(path));
   } catch (error) {
     if (codeOf(error) === 'ENOENT') return undefined;
     throw error;
@@ -23,8 +26,9 @@ export async function readText(path) {
  * @param {string} path
  * @param {string} text
  * @param {string} draft where to write it first, on the same disk; a crash can leave it there
+ * @param {() => boolean} [isWanted] asked last, right before the file is replaced
  */
-export async function writeText(path, text, draft) {
+export async function writeText(path, text, draft, isWanted = () => true) {
   await mkdir(dirname(path), { recursive: true });
   await mkdir(dirname(draft), { recursive: true });
   const file = await open(draft, 'w');
@@ -34,7 +38,8 @@ export async function writeText(path, text, draft) {
   } finally {
     await file.close();
   }
-  await rename(draft, path);
+  if (isWanted()) renameSync(draft, path);
+  else await removeFile(draft);
 }
 
 /**
@@ -46,10 +51,10 @@ export async function writeText(path, text, draft) {
  */
 export async function appendLine(path, value) {
   await mkdir(dirname(path), { recursive: true });
-  const text = await readText(path);
+  const bytes = await readFile(path).catch(() => Buffer.alloc(0));
   const file = await open(path, 'a');
   try {
-    if (text) await file.truncate(Buffer.byteLength(text.slice(0, text.lastIndexOf('\n') + 1)));
+    if (bytes.length > 0) await file.truncate(bytes.lastIndexOf('\n') + 1);
     await file.writeFile(`${JSON.stringify(value)}\n`);
     await file.sync();
   } finally {
@@ -64,8 +69,16 @@ export async function appendLine(path, value) {
  * @returns {Promise<any[]>}
  */
 export async function readLines(path) {
-  const lines = (await readText(path))?.split('\n').slice(0, -1) ?? [];
-  return lines.map((line) => JSON.parse(line));
+  const bytes = await readFile(path).catch((error) => {
+    if (codeOf(error) === 'ENOENT') return Buffer.alloc(0);
+    throw error;
+  });
+  const whole = bytes.subarray(0, bytes.lastIndexOf('\n') + 1);
+  return whole
+    .toString()
+    .split('\n')
+    .slice(0, -1)
+    .map((line) => JSON.parse(line));
 }
 
 /**
@@ -86,8 +99,34 @@ export async function namesIn(path, end) {
 /** @param {string} path */
 export const removeFile = (path) => rm(path, { force: true });
 
-/** @param {number} pid */
-function isRunning(pid) {
+/** The locks that this thread holds or waits for. */
+const mine = new Set();
+
+/** @typedef {{ pid: number, thread: number, id: string, boot: number }} Owner */
+
+const bootTime = () => Date.now() - uptime() * 1000;
+
+/**
+ * @param {string} text
+ * @returns {Owner | undefined} undefined for a lock that a power cut left empty
+ */
+function ownerIn(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether the one who made a lock is still there. After a restart another
+ * process can have its number, in a container even this one.
+ *
+ * @param {Owner} owner
+ */
+function isAlive({ pid, thread, id, boot }) {
+  if (Math.abs(boot - bootTime()) > 60_000) return false;
+  if (pid === process.pid && thread === threadId) return mine.has(id);
   try {
     process.kill(pid, 0);
     return true;
@@ -99,26 +138,85 @@ function isRunning(pid) {
 const PATIENCE = 10_000;
 
 /**
- * Takes away a lock whose process is gone. It is moved aside first and looked at
- * again, because another process may have done the same a moment before.
+ * Puts a lock in the place of one whose owner is dead. A second lock, named
+ * after the dead one, lets one process at a time try, so that nobody can ever
+ * replace a living lock.
  *
  * @param {string} path
- * @param {string} aside
+ * @param {string} id
+ * @param {string} found what the dead lock says
+ * @param {number} start
+ * @returns {Promise<boolean>} false if somebody else was faster
  */
-async function clearDeadLock(path, aside) {
+async function replaceDead(path, id, found, start) {
+  const claim = `${path}.${ownerIn(found)?.id ?? 'empty'}.dead`;
+  await take(claim, id, start);
   try {
-    await rename(path, aside);
-  } catch (error) {
-    if (codeOf(error) === 'ENOENT') return;
-    throw error;
+    if ((await readText(path)) !== found) return false;
+    await rename(await writeCard(path, id), path);
+    return true;
+  } finally {
+    await removeFile(claim);
   }
-  if (isRunning(Number(await readText(aside)))) await link(aside, path);
-  await removeFile(aside);
+}
+
+/**
+ * @param {string} path
+ * @param {string} id
+ */
+async function writeCard(path, id) {
+  const card = `${path}.${id}`;
+  await writeFile(
+    card,
+    JSON.stringify({ pid: process.pid, thread: threadId, id, boot: bootTime() }),
+  );
+  return card;
+}
+
+/**
+ * @param {string} path
+ * @param {string} id
+ * @returns {Promise<boolean>} false if the lock is there already
+ */
+async function tryTake(path, id) {
+  const card = await writeCard(path, id);
+  try {
+    await link(card, path);
+    return true;
+  } catch (error) {
+    if (codeOf(error) === 'EEXIST') return false;
+    throw error;
+  } finally {
+    await removeFile(card);
+  }
+}
+
+/**
+ * Takes a lock, and waits while somebody alive has it.
+ *
+ * @param {string} path
+ * @param {string} id
+ * @param {number} start
+ * @returns {Promise<void>}
+ */
+async function take(path, id, start) {
+  while (!(await tryTake(path, id))) {
+    const found = await readText(path);
+    if (found === undefined) continue;
+    const owner = ownerIn(found);
+    if (!owner || !isAlive(owner)) {
+      if (await replaceDead(path, id, found, start)) return;
+    } else {
+      if (Date.now() - start > PATIENCE)
+        throw new Error(`Process ${owner.pid} keeps ${path} locked`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
 }
 
 /**
  * Runs `work` while nobody else does the same with this lock, in this process or
- * another one. A lock whose process is gone is taken over.
+ * another one on this machine.
  *
  * @template T
  * @param {string} path
@@ -127,29 +225,16 @@ async function clearDeadLock(path, aside) {
  */
 export async function withLock(path, work) {
   await mkdir(dirname(path), { recursive: true });
-  const mine = `${path}.${crypto.randomUUID()}`;
-  await writeFile(mine, String(process.pid));
+  const id = crypto.randomUUID();
+  mine.add(id);
   try {
-    const start = Date.now();
-    for (;;) {
-      try {
-        await link(mine, path);
-        break;
-      } catch (error) {
-        if (codeOf(error) !== 'EEXIST') throw error;
-      }
-      const owner = Number((await readText(path)) ?? process.pid);
-      if (!isRunning(owner)) await clearDeadLock(path, `${mine}.old`);
-      else if (Date.now() - start > PATIENCE)
-        throw new Error(`Process ${owner} keeps ${path} locked`);
-      else await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await take(path, id, Date.now());
     try {
       return await work();
     } finally {
       await removeFile(path);
     }
   } finally {
-    await removeFile(mine);
+    mine.delete(id);
   }
 }

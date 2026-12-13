@@ -13,7 +13,7 @@ A person and an agent change one deck at once. Changes to different properties b
 
 - `import { apply, diff, parseDeck, undo } from 'pptxkit'`, in Node or a page.
 - `import { createDeck, openDeck } from 'pptxkit/node'`, in Node. Then `host.read()`, `host.apply(tx)`, `host.undo(version, actor)` and `host.sync()`.
-- Or edit `slides/<id>.json` by hand. Keep its `version`: it says which state the edit started from. To change a locked block, add `"unlock": ["<block id>"]` to the file.
+- Or edit `slides/<id>.json` by hand. Keep its `version` as it is: it says which state the edit started from, and a version the deck never had is reported. To change a locked block, add `"unlock": ["<block id>"]` to the file.
 
 ## Driving it with verify
 
@@ -26,5 +26,9 @@ Preconditions: those of [install.md](install.md).
 ## Gotchas
 
 - A copied slide file needs new ids for its blocks. `sync` lists it under `problems` until it has them, and leaves the file alone.
+- Read a slide's file again after a `sync`. Saving twice from one old copy is refused where the two saves differ, because it looks the same as two agents with one old copy each.
+- A slide's file that is gone for 100 ms counts as deleted. `undo` brings the slide back.
+- A save in the instant in which the library replaces that same file can still be lost: no file system call closes that gap. It lasts for one read and one rename.
+- `.deck/` is the history. A folder without it, as from git, opens as it is and starts a new one, and then an older copy of a slide is reported instead of merged.
 - What `sync` refuses from a file is also written to `.deck/refused.jsonl`, because the file itself then shows the deck again.
 - Two processes may use one folder. Each change holds `.deck/lock` while it runs.

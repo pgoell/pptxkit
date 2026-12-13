@@ -125,7 +125,7 @@ console.log(twoWriters(kit, JSON.parse(readFileSync('sample.json', 'utf8'))));`;
 return twoWriters(await import('pptxkit'), await (await fetch('/sample.json')).json());`;
   await attempt('two writers, Chromium', () => inChromium(packed, pageWriters), merged);
   for (const node of ['22', '24']) {
-    await attempt(`folder, Node ${node}`, () => run('mise', ['x', `node@${node}`, '--', 'node', 'folder.js', `folder-${node}`, 'sample.json'], packed), 'Agent at 500, 0 refused; file has version 2, Agent at 500');
+    await attempt(`folder, Node ${node}`, () => run('mise', ['x', `node@${node}`, '--', 'node', 'folder.js', `folder-${node}`, 'sample.json'], packed), 'Agent at 500, 0 refused; file has the version of the deck, Agent at 500');
   }
 }
 

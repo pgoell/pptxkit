@@ -11,5 +11,6 @@ await host.apply({ id: 'drag', actor: 'person', base: 0, onStale: 'refuse', ops:
 writeFileSync(file, old.replace('"Title"', '"Agent"'));
 const { refused } = await host.sync();
 const { b1 } = (await (await openDeck(dir)).read()).slides.s1.blocks;
+const main = JSON.parse(readFileSync(`${dir}/deck.json`, 'utf8')).version;
 const { version, blocks } = JSON.parse(readFileSync(file, 'utf8'));
-console.log(`${b1.content.paras} at ${b1.box.x}, ${refused.length} refused; file has version ${version}, ${blocks.b1.content.paras} at ${blocks.b1.box.x}`);
+console.log(`${b1.content.paras} at ${b1.box.x}, ${refused.length} refused; file has ${version === main ? 'the version of the deck' : version}, ${blocks.b1.content.paras} at ${blocks.b1.box.x}`);

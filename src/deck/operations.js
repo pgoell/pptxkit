@@ -19,7 +19,7 @@ import {
  * @typedef {{ t: 'set', id: string, path: string, value?: any }} SetOp no `value`: the property goes away
  * @typedef {{ t: 'add', parent: string, in: Kind, id: string, node: Fields }} AddOp
  * @typedef {{ t: 'del', id: string }} DelOp
- * @typedef {SetOp | AddOp | DelOp} Op
+ * @typedef {(SetOp | AddOp | DelOp) & { base?: number }} Op `base`: what the writer saw, if later than the transaction's base
  */
 
 const HOST_FIELDS = ['schema', 'id', 'version'];

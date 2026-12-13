@@ -1,8 +1,9 @@
-import { locate, nodesIn } from './model.js';
+import { diff } from './diff.js';
+import { nodesIn } from './model.js';
 import { changedBy, changesNothing, collide, perform, Refused } from './operations.js';
 
-export { diff } from './diff.js';
-export { parseDeck, same } from './model.js';
+export { NewerFormat, parseDeck, same } from './model.js';
+export { diff };
 
 /**
  * @typedef {import('./model.js').Deck} Deck
@@ -24,26 +25,32 @@ export { parseDeck, same } from './model.js';
  */
 
 /**
+ * @param {Deck} start the deck before the transaction: it decides what is locked
+ * @param {Op} op
+ * @param {Set<string>} unlock
+ * @returns {Refusal | undefined}
+ */
+function lockOn(start, op, unlock) {
+  const locked = changedBy(start, op).find(
+    ({ kind, id, node }) => kind === 'blocks' && node.locked === true && !unlock.has(id),
+  );
+  if (!locked) return undefined;
+  const message = `${JSON.stringify(locked.id)} is locked. Name it in unlock to change it.`;
+  return { op, why: 'locked', message };
+}
+
+/**
  * @param {Deck} deck
  * @param {Op} op
- * @param {string[]} unlock
  * @param {Entry[]} others
  * @returns {Refusal | undefined}
  */
-function objection(deck, op, unlock, others) {
-  const nodes = changedBy(deck, op);
-  const locked = nodes.find(
-    ({ kind, id, node }) => kind === 'blocks' && node.locked === true && !unlock.includes(id),
+function clashWith(deck, op, others) {
+  const ids = new Set(changedBy(deck, op).map(({ id }) => id));
+  const clash = others.findLast(
+    ({ version, tx }) =>
+      version > (op.base ?? 0) && tx.ops.some((other) => collide(op, ids, other)),
   );
-  if (locked) {
-    return {
-      op,
-      why: 'locked',
-      message: `${JSON.stringify(locked.id)} is locked. Name it in unlock to change it.`,
-    };
-  }
-  const ids = new Set(nodes.map(({ id }) => id));
-  const clash = others.findLast(({ tx }) => tx.ops.some((other) => collide(op, ids, other)));
   if (!clash) return undefined;
   const by = clash.tx.actor;
   return {
@@ -52,6 +59,97 @@ function objection(deck, op, unlock, others) {
     message: `Changed in version ${clash.version} by ${by ?? 'someone'}`,
     by,
   };
+}
+
+/**
+ * @param {Deck} start
+ * @param {Op[]} ops
+ * @param {Set<string>} unlock
+ * @param {Entry[]} others
+ * @param {Map<Op, Refusal>} banned refused before anything is tried
+ */
+function attempt(start, ops, unlock, others, banned) {
+  let deck = start;
+  /** @type {Map<Op, Refusal>} */
+  const refused = new Map();
+  /** @type {Op[]} */
+  const landed = [];
+  /** @type {Op[]} */
+  const inverse = [];
+  for (const op of ops) {
+    if (!banned.has(op) && changesNothing(deck, op)) continue;
+    const no = banned.get(op) ?? lockOn(start, op, unlock) ?? clashWith(deck, op, others);
+    if (no) {
+      refused.set(op, no);
+      continue;
+    }
+    try {
+      const done = perform(deck, op);
+      deck = done.deck;
+      landed.push(op);
+      inverse.unshift(done.inverse);
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      refused.set(op, { op, why: error.why, message: error.message });
+    }
+  }
+  return { deck, landed, inverse, refused };
+}
+
+/**
+ * The deletes and adds that together move a node to another place.
+ *
+ * @param {Deck} deck
+ * @param {Op[]} ops
+ * @returns {[Op, Op][]}
+ */
+function movesIn(deck, ops) {
+  /** @type {[Op, Op][]} */
+  const moves = [];
+  for (const [i, add] of ops.entries()) {
+    if (add.t !== 'add') continue;
+    const ids = new Set([...nodesIn(add.in, add.id, add.node)].map(({ id }) => id));
+    for (const del of ops.slice(0, i)) {
+      if (del.t !== 'del') continue;
+      if (ids.has(del.id) || changedBy(deck, del).some(({ id }) => ids.has(id)))
+        moves.push([del, add]);
+    }
+  }
+  return moves;
+}
+
+/**
+ * The moves that had one half refused, with the same refusal for both halves.
+ *
+ * @param {[Op, Op][]} moves
+ * @param {Map<Op, Refusal>} refused
+ * @returns {[Op, Refusal][]}
+ */
+const brokenMoves = (moves, refused) =>
+  moves.flatMap(([del, add]) => {
+    const no = refused.get(del) ?? refused.get(add);
+    return no ? [del, add].map((op) => /** @type {[Op, Refusal]} */ ([op, { ...no, op }])) : [];
+  });
+
+/**
+ * Does what it can of a list of operations. A move lands whole or not at all.
+ *
+ * @param {Deck} deck
+ * @param {Op[]} ops
+ * @param {Iterable<string>} unlock
+ * @param {Entry[]} others what may not be written over
+ */
+function land(deck, ops, unlock, others) {
+  const allowed = new Set(unlock);
+  const moves = movesIn(deck, ops);
+  /** @type {Map<Op, Refusal>} */
+  let banned = new Map();
+  for (;;) {
+    const result = attempt(deck, ops, allowed, others, banned);
+    const next = new Map([...brokenMoves(moves, result.refused), ...banned]);
+    if (next.size === banned.size) return { ...result, refused: [...result.refused.values()] };
+    banned = next;
+  }
 }
 
 /**
@@ -96,35 +194,12 @@ export function apply(deck, tx, log = []) {
   const others = entriesAfter(deck, log, own.base).filter(
     (entry) => own.actor === null || entry.tx.actor !== own.actor,
   );
-  let next = deck;
-  /** @type {Refusal[]} */
-  const refused = [];
-  /** @type {Op[]} */
-  const landed = [];
-  /** @type {Op[]} */
-  const inverse = [];
-  for (const op of own.ops) {
-    if (changesNothing(next, op)) continue;
-    const no = objection(next, op, own.unlock ?? [], others);
-    if (no) {
-      refused.push(no);
-      continue;
-    }
-    try {
-      const done = perform(next, op);
-      next = done.deck;
-      landed.push(op);
-      inverse.unshift(done.inverse);
-    } catch (error) {
-      if (!(error instanceof Refused)) throw error;
-      refused.push({ op, why: error.why, message: error.message });
-    }
-  }
+  const { landed, inverse, refused, ...next } = land(deck, own.ops, own.unlock ?? [], others);
   if (landed.length === 0 || (refused.length > 0 && own.onStale !== 'skip'))
     return { deck, refused };
   const version = deck.version + 1;
   return {
-    deck: { ...next, version },
+    deck: { ...next.deck, version },
     entry: { version, tx: { ...own, ops: landed }, inverse },
     refused,
   };
@@ -148,38 +223,24 @@ function standing(later) {
   return left;
 }
 
-/** @param {Op | undefined} op */
-const idsAdded = (op) =>
-  op?.t === 'add' ? [...nodesIn(op.in, op.id, op.node)].map(({ id }) => id) : [];
-
 /**
- * The nodes that an entry made, without those it only moved.
- *
- * @param {Entry} entry
- */
-function madeBy({ tx, inverse }) {
-  const made = new Set();
-  const moved = new Set();
-  for (const [i, op] of tx.ops.entries()) {
-    for (const id of idsAdded(op)) if (!moved.has(id)) made.add(id);
-    for (const id of idsAdded(inverse.at(-1 - i))) if (!made.has(id)) moved.add(id);
-  }
-  return made;
-}
-
-/**
- * What takes an entry back. A node that the entry made goes as a whole or stays
- * as a whole, so nothing here changes the inside of one.
+ * The locked blocks that taking back an entry may change: those that the entry
+ * could change or has locked itself, if nobody has touched the lock since.
  *
  * @param {Deck} deck
  * @param {Entry} entry
+ * @param {Op[]} ops what takes the entry back
+ * @param {Entry[]} others
  */
-function wayBack(deck, entry) {
-  const made = madeBy(entry);
-  return entry.inverse.filter((op) => {
-    if (!made.has(op.id)) return true;
-    const place = op.t === 'del' ? locate(deck, op.id) : undefined;
-    return place !== undefined && !made.has(place.at(-3) ?? '');
+function unlockedBy(deck, { tx }, ops, others) {
+  const ids = ops.flatMap((op) =>
+    op.t === 'del' || (op.t === 'set' && op.path === 'locked')
+      ? changedBy(deck, op).map(({ id }) => id)
+      : [],
+  );
+  return [...new Set([...(tx.unlock ?? []), ...ids])].filter((id) => {
+    const lock = /** @type {Op} */ ({ t: 'set', id, path: 'locked' });
+    return !others.some((other) => other.tx.ops.some((op) => collide(lock, new Set([id]), op)));
   });
 }
 
@@ -195,24 +256,23 @@ function wayBack(deck, entry) {
  */
 export function undo(deck, log, version, actor) {
   const entry = log.find((each) => each.version === version);
-  if (!entry) throw new Error(`The log has no version ${version}`);
+  if (!entry || version > deck.version) throw new Error(`The log has no version ${version}`);
   const others = standing(entriesAfter(deck, log, version));
-  /** @type {Op[]} */
-  const ops = [];
-  /** @type {Refusal[]} */
-  const refused = [];
-  const unlock = new Set(entry.tx.unlock);
-  for (const op of wayBack(deck, entry)) {
-    const ids = changedBy(deck, op).map(({ id }) => id);
-    const no = objection(deck, op, ids, others);
-    if (no) refused.push(no);
-    else ops.push(op);
-    if (op.t === 'del' || (op.t === 'set' && op.path === 'locked'))
-      for (const id of ids) unlock.add(id);
-  }
-  const tx = { id: crypto.randomUUID(), actor, base: deck.version, ops, unlock: [...unlock] };
+  const after = rewind(deck, log, version);
+  const before = rewind(after, [entry], version - 1);
+  const ops = diff(after, before);
+  const unlock = unlockedBy(deck, entry, ops, others);
+  const { landed, refused } = land(deck, ops, unlock, others);
   return {
-    tx: { ...tx, onStale: 'refuse', ...(refused.length === 0 && { undoes: version }) },
+    tx: {
+      id: crypto.randomUUID(),
+      actor,
+      base: deck.version,
+      ops: landed,
+      unlock,
+      onStale: 'refuse',
+      ...(refused.length === 0 && { undoes: version }),
+    },
     refused,
   };
 }

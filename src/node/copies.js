@@ -1,17 +1,25 @@
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseDeck, same } from '../deck/index.js';
+import { diff, NewerFormat, parseDeck, same } from '../deck/index.js';
 import { namesIn, readText, removeFile, writeText } from './files.js';
 import { pathsOf } from './store.js';
 
 /**
  * @typedef {import('../deck/index.js').Deck} Deck
+ * @typedef {import('../deck/index.js').Op} Op
  * @typedef {import('./store.js').Store} Store
  *
  * @typedef {{ file: string, message: string }} Problem
- * @typedef {{ version: number, value: any, unlock: string[] }} Copy what a file says, and the version it was written from
+ * @typedef {{ label: unknown, version: number, value: any, unlock: string[] }} Copy what a file says, and the version it was written from; -1 if there is no log that knows
  */
 
 const MAIN = 'deck.json';
+
+/** For so many milliseconds a file may be gone because an editor is saving it. */
+const SAVING = 100;
+
+/** @param {string} dir */
+export const hasMain = async (dir) => (await namesIn(dir, MAIN)).length > 0;
 
 /** @param {string} id */
 export const slideFile = (id) => `slides/${id}.json`;
@@ -29,39 +37,32 @@ export class Copies {
   slides = new Map();
   /** @type {Problem[]} */
   problems = [];
-  /** @type {Map<string, string>} */
+  /** @type {Map<string, string | undefined>} what each file held; undefined if it could not be read */
   texts = new Map();
-
-  /** The locked blocks that the files say they want to change. */
-  get unlock() {
-    return [
-      ...(this.main?.unlock ?? []),
-      ...[...this.slides.values()].flatMap(({ unlock }) => unlock),
-    ];
-  }
 
   /** @param {string} file */
   isBroken = (file) => this.problems.some((problem) => problem.file === file);
 
   /**
-   * The edited decks, each with the version it was edited from.
+   * What was edited in the files, as one transaction, so that a block can move
+   * from one file to another. Each operation says what its file was written from.
    *
    * @param {Store} store
-   * @returns {Map<number, Deck>}
    */
   edits(store) {
     const { deck } = store;
-    /** @type {Map<number, Deck>} */
-    const edited = new Map();
+    /** @type {Op[]} */
+    const ops = [];
 
     /**
      * @param {string} id
      * @param {number} version
-     * @param {(deck: Deck) => Deck} change
+     * @param {(past: Deck) => Deck} change
      */
     const edit = (id, version, change) => {
       const base = store.isCurrent(id, version) ? deck.version : version;
-      edited.set(base, change(edited.get(base) ?? store.at(base)));
+      const past = store.at(base);
+      for (const op of diff(past, change(past))) ops.push({ ...op, base });
     };
 
     const { main } = this;
@@ -72,16 +73,18 @@ export class Copies {
       if (same(value, deck.slides[id])) continue;
       edit(id, version, (past) => ({ ...past, slides: { ...past.slides, [id]: value } }));
     }
-    if (main) {
-      for (const id of Object.keys(deck.slides)) {
-        if (this.texts.has(slideFile(id))) continue;
-        edit(id, main.version, ({ slides: { [id]: _gone, ...slides }, ...past }) => ({
-          ...past,
-          slides,
-        }));
-      }
+    for (const id of main ? Object.keys(deck.slides) : []) {
+      if (this.texts.has(slideFile(id))) continue;
+      edit(id, main?.version ?? 0, ({ slides: { [id]: _gone, ...slides }, ...past }) => ({
+        ...past,
+        slides,
+      }));
     }
-    return new Map([...edited].sort(([a], [b]) => b - a));
+    return {
+      base: Math.min(deck.version, ...ops.map((op) => op.base ?? 0)),
+      ops: [...ops.filter(({ t }) => t === 'del'), ...ops.filter(({ t }) => t !== 'del')],
+      unlock: [main, ...this.slides.values()].flatMap((copy) => copy?.unlock ?? []),
+    };
   }
 }
 
@@ -94,40 +97,67 @@ export async function readCopies(dir, store) {
 
   /**
    * @param {string} file
+   * @param {boolean} isNew
+   * @param {unknown} label
+   */
+  function versionOf(file, isNew, label) {
+    if (!store) return -1;
+    const version = store.versionOf(label) ?? (isNew ? store.deck.version : undefined);
+    if (version !== undefined) return version;
+    throw new Error(
+      `${label === undefined ? 'It has no version' : `This deck never had version ${JSON.stringify(label)}`}. Put back the version that ${file} had when you read it. To take your edit as it is, over all later ones, use the version in ${MAIN}.`,
+    );
+  }
+
+  /**
+   * @param {string} file
+   * @param {boolean} isNew whether the deck does not have it yet
    * @param {(value: any) => unknown} check throws if the value cannot be part of the deck
    * @returns {Promise<Copy | undefined>}
    */
-  async function read(file, check) {
-    const text = await readText(join(dir, file));
-    if (text === undefined) return undefined;
-    copies.texts.set(file, text);
+  async function read(file, isNew, check) {
     try {
-      const json = JSON.parse(text);
-      const { version = store?.deck.version ?? 0, unlock = [], ...value } = json;
-      if (!Number.isInteger(version) || version < 0 || (store && version > store.deck.version)) {
-        throw new Error(`It says version ${version}, and the deck has ${store?.deck.version}`);
-      }
-      if (!Array.isArray(unlock)) throw new Error('unlock is not a list of ids');
+      const text = await readText(join(dir, file));
+      if (text === undefined) return undefined;
+      copies.texts.set(file, text);
+      const { version: label, unlock = [], ...value } = JSON.parse(text);
       check(value);
-      return { version, value, unlock };
+      if (!Array.isArray(unlock)) throw new Error('unlock is not a list of ids');
+      return { label, version: versionOf(file, isNew, label), value, unlock };
     } catch (error) {
+      if (error instanceof NewerFormat) throw error;
+      if (!copies.texts.has(file)) copies.texts.set(file, undefined);
       copies.problems.push({ file, message: /** @type {Error} */ (error).message });
       return undefined;
     }
   }
 
-  const main = await read(MAIN, (value) => {
+  const main = await read(MAIN, false, (value) => {
     parseDeck({ ...value, version: 0, slides: {} });
     if (store && value.id !== store.deck.id) throw new Error('It belongs to another deck');
   });
   if (main) copies.main = main;
   const around = store?.deck ?? (main && { ...main.value, version: 0 });
-  for (const id of await namesIn(join(dir, 'slides'), '.json')) {
-    const copy = await read(
-      slideFile(id),
-      (value) => around && parseDeck({ ...around, slides: { [id]: value } }),
-    );
-    if (copy) copies.slides.set(id, copy);
+
+  /** @param {string[]} ids */
+  async function readSlides(ids) {
+    for (const id of ids) {
+      const isNew = !store || !Object.hasOwn(store.deck.slides, id);
+      const copy = await read(
+        slideFile(id),
+        isNew,
+        (value) => around && parseDeck({ ...around, slides: { [id]: value } }),
+      );
+      if (copy) copies.slides.set(id, copy);
+    }
+  }
+  await readSlides(await namesIn(join(dir, 'slides'), '.json'));
+  const missing = Object.keys(store?.deck.slides ?? {}).filter(
+    (id) => !copies.texts.has(slideFile(id)),
+  );
+  if (main && missing.length > 0) {
+    await new Promise((resolve) => setTimeout(resolve, SAVING));
+    await readSlides(missing);
   }
   return copies;
 }
@@ -145,18 +175,25 @@ export async function writeCopies(dir, store, copies) {
   const { deck } = store;
 
   /** @param {string} file */
-  const isOurs = async (file) =>
-    !copies.isBroken(file) && (await readText(join(dir, file))) === copies.texts.get(file);
+  function textNow(file) {
+    try {
+      return new TextDecoder().decode(readFileSync(join(dir, file)));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** @param {string} file */
+  const isAsRead = (file) => !copies.isBroken(file) && textNow(file) === copies.texts.get(file);
 
   /**
    * @param {string} file
    * @param {object} value
    */
   async function write(file, value) {
-    const { version } = deck;
-    const text = `${JSON.stringify({ version, ...value }, null, 2)}\n`;
-    if (text !== copies.texts.get(file) && (await isOurs(file)))
-      await writeText(join(dir, file), text, pathsOf(dir).draft);
+    const text = `${JSON.stringify({ version: store.label(deck.version), ...value }, null, 2)}\n`;
+    if (text === copies.texts.get(file) || !isAsRead(file)) return;
+    await writeText(join(dir, file), text, pathsOf(dir).draft, () => isAsRead(file));
   }
 
   for (const [id, slide] of Object.entries(deck.slides)) {
@@ -169,8 +206,11 @@ export async function writeCopies(dir, store, copies) {
     if (!isUpToDate) await write(slideFile(id), slide);
   }
   for (const id of copies.slides.keys()) {
-    if (!Object.hasOwn(deck.slides, id) && (await isOurs(slideFile(id))))
+    if (!Object.hasOwn(deck.slides, id) && isAsRead(slideFile(id)))
       await removeFile(join(dir, slideFile(id)));
   }
-  await write(MAIN, mainOf(deck));
+  const isComplete = Object.keys(deck.slides).every(
+    (id) => textNow(slideFile(id)) !== undefined || copies.isBroken(slideFile(id)),
+  );
+  if (isComplete) await write(MAIN, mainOf(deck));
 }

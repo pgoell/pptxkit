@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { apply, history, parseDeck, replay, rewind } from '../deck/index.js';
@@ -11,6 +12,10 @@ import { appendLine, readLines, readText, writeText } from './files.js';
  */
 
 const SNAPSHOT_EVERY = 100;
+
+/** @param {unknown} value */
+const markOf = (value) =>
+  createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 8);
 
 /** @param {string} dir */
 export const pathsOf = (dir) => ({
@@ -30,7 +35,10 @@ export class Store {
   /** @type {Entry[]} */
   log = [];
   #snapshot = 0;
-  #size = -1;
+  /** The mark of the version that the log starts from. */
+  #start = '';
+  /** Tells whether somebody else has written to `.deck/`. */
+  #seen = '';
   /** @type {Map<string, number>} the version that last changed a slide, or '' for the rest of the deck */
   #changed = new Map();
   #paths;
@@ -44,16 +52,41 @@ export class Store {
 
   exists = async () => (await readText(this.#paths.snapshot)) !== undefined;
 
-  /** @param {Deck} deck */
-  create = (deck) => writeText(this.#paths.snapshot, JSON.stringify(deck), this.#paths.draft);
+  /**
+   * Starts a log, in memory until `save`. Its first version is marked by what the
+   * deck holds, so two copies of one folder agree on it.
+   *
+   * @param {Deck} deck
+   */
+  begin({ version, ...deck }) {
+    this.deck = /** @type {Deck} */ ({ version, ...deck });
+    this.#start = markOf(deck);
+    this.#snapshot = version;
+  }
 
-  #logSize = async () => (await stat(this.#paths.log).catch(() => undefined))?.size ?? 0;
+  save = () =>
+    writeText(
+      this.#paths.snapshot,
+      JSON.stringify({ start: this.#start, deck: this.deck }),
+      this.#paths.draft,
+    );
+
+  async #look() {
+    const files = [this.#paths.log, this.#paths.snapshot].map((path) =>
+      stat(path).catch(() => undefined),
+    );
+    return (await Promise.all(files))
+      .map((file) => `${file?.ino} ${file?.size} ${file?.mtimeMs}`)
+      .join();
+  }
 
   /** Reads `.deck/`, unless nobody has written to it since the last time. */
   async load() {
-    const size = await this.#logSize();
-    if (size === this.#size) return;
-    const snapshot = parseDeck(JSON.parse((await readText(this.#paths.snapshot)) ?? 'null'));
+    const now = await this.#look();
+    if (now === this.#seen) return;
+    const saved = JSON.parse((await readText(this.#paths.snapshot)) ?? '{}');
+    const snapshot = parseDeck(saved.deck);
+    this.#start = saved.start;
     this.log = await readLines(this.#paths.log);
     this.deck = replay(snapshot, this.log);
     this.#snapshot = snapshot.version;
@@ -67,7 +100,7 @@ export class Store {
       this.#note(before, after);
       after = before;
     }
-    this.#size = size;
+    this.#seen = now;
   }
 
   /**
@@ -96,6 +129,30 @@ export class Store {
    */
   isCurrent = (id, version) => (this.#changed.get(id) ?? 0) <= version;
 
+  /**
+   * A version as the files write it: its number, and a mark that no other
+   * history of this deck has. So a number that somebody counted up, or that
+   * comes from another copy of the folder, is not taken for one of ours.
+   *
+   * @param {number} version
+   */
+  label(version) {
+    const entry = this.log.find((each) => each.version === version);
+    return `${version}-${entry ? markOf(entry.tx.id) : this.#start}`;
+  }
+
+  /**
+   * @param {unknown} label
+   * @returns {number | undefined} undefined if this deck never had that version
+   */
+  versionOf(label) {
+    const version = Number.parseInt(String(label), 10);
+    const first = (this.log[0]?.version ?? this.deck.version + 1) - 1;
+    const isOurs =
+      version >= first && version <= this.deck.version && this.label(version) === label;
+    return isOurs ? version : undefined;
+  }
+
   /** @param {number} version */
   at = (version) => rewind(this.deck, this.log, version);
 
@@ -103,16 +160,16 @@ export class Store {
   async commit(tx) {
     const { deck, entry, refused } = apply(this.deck, tx, this.log);
     if (entry) {
-      this.#size = -1;
+      this.#seen = '';
       await appendLine(this.#paths.log, entry);
       this.log.push(entry);
       this.#note(this.deck, deck);
       this.deck = deck;
       if (deck.version - this.#snapshot >= SNAPSHOT_EVERY) {
-        await this.create(deck);
+        await this.save();
         this.#snapshot = deck.version;
       }
-      this.#size = await this.#logSize();
+      this.#seen = await this.#look();
     }
     return { refused };
   }

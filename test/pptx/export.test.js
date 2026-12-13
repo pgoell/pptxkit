@@ -373,6 +373,7 @@ test('values that are no text, or that XML may not hold, break nothing', async (
     set('s256', 'layout', 'nowhere'),
   ]);
   assert.deepEqual(out.report.map(({ what }) => what).sort(), [
+    'characters that no file can hold',
     'content/paras',
     'layout',
     'name',

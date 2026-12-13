@@ -99,6 +99,23 @@ test('a version that the deck never had is reported, now and later', async () =>
   }
 });
 
+test('the version that a refused edit is offered is the one after the call', async () => {
+  const { dir, host } = await newFolder();
+  edit(dir, 'slides/s1.json', (slide) => {
+    delete slide.version;
+    slide.blocks.b1.content.paras = ['Edited'];
+  });
+  const { problems, version } = await retitle(host, 'Ann', 0);
+  assert.equal(version, 1);
+  const offered = /use ("[^"]+")/.exec(problems[0]?.message ?? '')?.[1];
+  edit(dir, 'slides/s1.json', (slide) => {
+    slide.version = JSON.parse(offered ?? '');
+  });
+  const { refused, problems: left } = await host.sync();
+  assert.deepEqual([refused, left], [[], []]);
+  assert.deepEqual((await host.read()).slides.s1?.blocks.b1?.content.paras, ['Edited']);
+});
+
 test('a folder from git: an edit based on its files merges, one from before is reported', async () => {
   const { dir, host } = await newFolder();
   const before = json(dir, 'slides/s1.json');

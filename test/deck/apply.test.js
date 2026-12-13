@@ -279,7 +279,7 @@ test('diff then apply keeps names that are odd', () => {
   assert.equal(JSON.stringify(deck.slides), JSON.stringify(edited.slides));
 });
 
-test('an operation of a wrong shape is refused, and the rest lands, whoever changed the block', () => {
+test('an operation of a wrong shape refuses the whole transaction, whoever changed the block', () => {
   /** @type {any[]} */
   const wrong = [
     { t: 'set', id: 'b1', value: 1 },
@@ -297,7 +297,7 @@ test('an operation of a wrong shape is refused, and the rest lands, whoever chan
     const s = new Session(kit);
     s.apply(txOf('ann', 0, [set('b1', 'box', box)]));
     const tx = txOf('agent', 0, [op, set('b3', 'order', 'q')], { onStale: 'skip' });
-    assert.deepEqual([s.apply(tx), blocks(s).b3?.order], [['invalid'], 'q'], JSON.stringify(op));
+    assert.deepEqual([s.apply(tx), blocks(s).b3?.order], [['invalid'], 'c'], JSON.stringify(op));
   }
 });
 

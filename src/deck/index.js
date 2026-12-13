@@ -17,7 +17,7 @@ export { diff };
  * @property {number} base the version the writer saw
  * @property {Op[]} ops
  * @property {string[]} [unlock] locked blocks that this may change
- * @property {'refuse' | 'skip'} onStale on a refusal: drop the whole transaction, or only that operation
+ * @property {'refuse' | 'skip'} onStale on a refusal: drop the whole transaction, or only that operation and the other half of its move
  * @property {number} [undoes] the version that this takes back in full
  *
  * @typedef {{ version: number, tx: Tx, inverse: Op[] }} Entry one line of a deck's log: what landed, and what takes it back
@@ -103,7 +103,6 @@ function attempt(start, ops, unlock, others, banned) {
  * @param {Op} op
  */
 function idsIn(deck, op) {
-  if (malformed(op)) return [op.id];
   const nodes = op.t === 'add' ? [...nodesIn(op.in, op.id, op.node)] : changedBy(deck, op);
   return [op.id, ...nodes.map(({ id }) => id)];
 }
@@ -154,10 +153,6 @@ function land(deck, ops, unlock, others) {
   const moves = movesIn(deck, ops);
   /** @type {Map<Op, Refusal>} */
   let banned = new Map();
-  for (const op of ops) {
-    const message = malformed(op);
-    if (message) banned.set(op, { op, why: 'invalid', message });
-  }
   for (;;) {
     const result = attempt(deck, ops, allowed, others, banned);
     const next = new Map([...brokenMoves(moves, result.refused), ...banned]);
@@ -195,7 +190,8 @@ function entriesAfter(deck, log, version) {
  *
  * An operation is refused if someone else has changed the same property since
  * `tx.base`, if its block is locked, if its node is gone, or if the deck would
- * break. Neither `deck` nor `tx` is changed.
+ * break. An operation that is no operation refuses the whole transaction,
+ * whatever `onStale` says. Neither `deck` nor `tx` is changed.
  *
  * @param {Deck} deck
  * @param {Tx} tx
@@ -213,6 +209,12 @@ export function apply(deck, tx, log = []) {
       throw new Error(`An operation cannot build on version ${base}`);
     }
   }
+  /** @type {Refusal[]} */
+  const wrong = own.ops.flatMap((op) => {
+    const message = malformed(op);
+    return message ? [{ op, why: 'invalid', message }] : [];
+  });
+  if (wrong.length > 0) return { deck, refused: wrong };
   const { landed, inverse, refused, ...next } = land(deck, own.ops, own.unlock ?? [], others);
   if (landed.length === 0 || (refused.length > 0 && own.onStale !== 'skip'))
     return { deck, refused };

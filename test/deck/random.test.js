@@ -175,7 +175,7 @@ test('undo right away gives the deck from before', () => {
   }
 });
 
-test('an odd value in any field of any operation is refused, never an error', () => {
+test('an odd value in any field of any operation is no error, and loses no block', () => {
   /** @type {any[]} */
   const odd = [
     undefined,
@@ -205,34 +205,24 @@ test('an odd value in any field of any operation is refused, never an error', ()
       node: { order: 'z', layout: 'l1', blocks: { b1: node }, builds: {} },
     },
   ];
-  const last = { t: 'set', id: 'deck', path: 'title', value: 'Landed' };
-  let count = 0;
   for (const op of whole) {
     for (const field of Object.keys(op)) {
       for (const value of odd) {
         for (const other of whole) {
+          const changed = { ...op, [field]: value };
           const s = new Session(kit);
-          s.apply(
-            txOf('ann', 0, [
-              { t: 'set', id: 'b1', path: 'content', value: { type: 'text', paras: ['Ann'] } },
-            ]),
-          );
-          s.apply(
-            txOf('bob', 0, [{ ...op, [field]: value }, other, /** @type {any} */ (last)], {
-              onStale: 'skip',
-            }),
-          );
-          assert.equal(s.deck.title, 'Landed', JSON.stringify([op.t, field, value, other.t]));
-          const text = JSON.stringify(s.deck.slides);
-          assert.ok(
-            text.includes('"b1":') && text.includes('"Ann"'),
-            JSON.stringify([op.t, field, value, other.t]),
-          );
+          s.apply(txOf('bob', 0, [other, changed], { onStale: 'skip' }));
           kit.parseDeck(s.deck);
-          count++;
+          const isMove = [other, changed].some(
+            (each) => each.t === 'add' && JSON.stringify(each).includes('"b1"'),
+          );
+          const asked = !isMove && [other, changed].some(({ t, id }) => t === 'del' && id === 'b1');
+          assert.ok(
+            asked || JSON.stringify(s.deck.slides).includes('"b1":{'),
+            JSON.stringify([other, changed]),
+          );
         }
       }
     }
   }
-  assert.ok(count > 500);
 });

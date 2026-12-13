@@ -53,7 +53,9 @@ const TEXTS = { set: ['id', 'path'], add: ['parent', 'in', 'id'], del: ['id'] };
 export function malformed(op) {
   const texts = Object.entries(TEXTS).find(([t]) => t === op.t)?.[1];
   const isWhole = texts?.every((name) => typeof op[name] === 'string');
-  return isWhole && (op.t !== 'add' || isKind(op.in)) ? undefined : NOT_AN_OPERATION;
+  return isWhole && (op.t !== 'add' || (isKind(op.in) && isObject(op.node)))
+    ? undefined
+    : NOT_AN_OPERATION;
 }
 
 /** An operation that cannot be done on this deck. */

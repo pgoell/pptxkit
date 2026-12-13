@@ -118,21 +118,22 @@ test('a move lands whole or not at all', () => {
 });
 
 test('a delete does not land when the add that moves its node is malformed', () => {
+  const inSlide = {
+    in: 'slides',
+    node: { order: 'z', layout: 'l1', builds: {}, blocks: { b1: {} } },
+  };
   for (const wrong of [
     { parent: undefined },
     { in: 'constructor' },
-    { in: undefined },
+    { ...inSlide, parent: undefined },
+    { ...inSlide, id: 5 },
+    inSlide,
     { node: undefined },
   ]) {
     const s = new Session(kit);
     const half = /** @type {Op} */ ({ ...add('s2', 'b1', blocks(s).b1), ...wrong });
-    const tx = txOf('agent', 0, [del('b1'), half, title], { onStale: 'skip' });
-    assert.deepEqual(
-      [s.apply(tx), s.deck.title],
-      [['invalid', 'invalid'], 'Agent'],
-      JSON.stringify(wrong),
-    );
-    assert.ok('b1' in blocks(s));
+    s.apply(txOf('agent', 0, [del('b1'), half], { onStale: 'skip' }));
+    assert.deepEqual(s.deck, sample(), JSON.stringify(wrong));
   }
 });
 

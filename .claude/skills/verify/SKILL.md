@@ -13,7 +13,7 @@ One run is one command. It does Launch, Drive and Cleanup below and writes the e
 mise run verify
 ```
 
-It takes about 2 seconds. `verify-out/report.txt` holds one `ok` or `FAIL` line per flow, and a `FAIL` makes the command exit 1.
+It takes a few seconds. `verify-out/report.txt` holds one `ok` or `FAIL` line per flow, and a `FAIL` makes the command exit 1.
 
 The script drives the flows that must always work. [features/README.md](features/README.md) lists every feature and how to drive it. A change of your own needs its own flow: drive it by hand first, then add it to the script and the map once it has to hold for every later change.
 
@@ -36,7 +36,7 @@ Two runs at once in one checkout share `verify-out/`, so run one at a time. Two 
 
 ## Drive
 
-The flows that must always work are the ones in [features/install.md](features/install.md).
+The flows that must always work are the ones in [features/install.md](features/install.md) and [features/round-trip.md](features/round-trip.md).
 
 For a change that reads or writes a `.pptx`, also open the result in PowerPoint. Only PowerPoint shows whether it repairs the file, and this machine has none. Write the file to `verify-out/`, and say under "Not checked" in the pull request what a person has to open and what they should look for. LibreOffice opening a file is no proof that PowerPoint will.
 

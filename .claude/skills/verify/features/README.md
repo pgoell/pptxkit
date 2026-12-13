@@ -15,3 +15,4 @@ One paragraph on what the user sees, then four sections: `Sub-features`, `How to
 ## Features
 
 - [Install and import](install.md): the package installs from a tarball and from git, and loads in Node and in a browser.
+- [Open and save a .pptx](round-trip.md): the parts of a file can be read, changed and saved, and the rest keeps its bytes.

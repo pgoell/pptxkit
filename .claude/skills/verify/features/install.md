@@ -18,7 +18,7 @@ A user adds pptxkit to a project, from npm or from the git URL, and imports it i
 
 Preconditions: a clean `npm pack --dry-run`, and Chrome or Chromium on `PATH`.
 
-- **All four.** Run `mise run verify`. The report has one `ok` line for packing and installing, then four that each end in the version from `package.json`.
+- **All four.** Run `mise run verify`. The report has one `ok` line for packing and installing, and four more with `install` in their name that each end in the version from `package.json`.
 - **Look at a failure.** A failed run keeps the installed project. Run `cd verify-out/work/packed && node --input-type=module -e "import * as kit from 'pptxkit'; console.log(kit)"` there.
 
 ## Gotchas

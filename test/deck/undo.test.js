@@ -117,6 +117,25 @@ test('a move lands whole or not at all', () => {
   }
 });
 
+test('a delete does not land when the add that moves its node is malformed', () => {
+  for (const wrong of [
+    { parent: undefined },
+    { in: 'constructor' },
+    { in: undefined },
+    { node: undefined },
+  ]) {
+    const s = new Session(kit);
+    const half = /** @type {Op} */ ({ ...add('s2', 'b1', blocks(s).b1), ...wrong });
+    const tx = txOf('agent', 0, [del('b1'), half, title], { onStale: 'skip' });
+    assert.deepEqual(
+      [s.apply(tx), s.deck.title],
+      [['invalid', 'invalid'], 'Agent'],
+      JSON.stringify(wrong),
+    );
+    assert.ok('b1' in blocks(s));
+  }
+});
+
 test('a block can be changed and locked in one transaction, in any order', () => {
   const s = new Session(kit);
   assert.deepEqual(

@@ -291,6 +291,7 @@ test('an operation of a wrong shape is refused, and the rest lands, whoever chan
     { t: 'add', parent: 's1', in: 'blocks', id: 'b9' },
     { t: 'constructor', id: 'b1' },
     { id: 'b1' },
+    { t: { toString: null }, id: 'b1' },
   ];
   for (const op of wrong) {
     const s = new Session(kit);

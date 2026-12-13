@@ -51,7 +51,7 @@ const TEXTS = { set: ['id', 'path'], add: ['parent', 'in', 'id'], del: ['id'] };
  * @returns {string | undefined}
  */
 export function malformed(op) {
-  const texts = Object.hasOwn(TEXTS, op.t) ? TEXTS[/** @type {Op['t']} */ (op.t)] : undefined;
+  const texts = Object.entries(TEXTS).find(([t]) => t === op.t)?.[1];
   const isWhole = texts?.every((name) => typeof op[name] === 'string');
   return isWhole && (op.t !== 'add' || isKind(op.in)) ? undefined : NOT_AN_OPERATION;
 }

@@ -1,5 +1,5 @@
 import { diff } from './diff.js';
-import { nodesIn } from './model.js';
+import { isKind, nodesIn } from './model.js';
 import { changedBy, changesNothing, collide, malformed, perform, Refused } from './operations.js';
 
 export { NewerFormat, parseDeck, same } from './model.js';
@@ -108,7 +108,8 @@ function movesIn(deck, ops) {
   const moves = [];
   for (const add of ops) {
     if (add.t !== 'add') continue;
-    const ids = new Set([...nodesIn(add.in, add.id, add.node)].map(({ id }) => id));
+    const inside = isKind(add.in) ? [...nodesIn(add.in, add.id, add.node)] : [];
+    const ids = new Set([add.id, ...inside.map(({ id }) => id)]);
     for (const del of ops) {
       if (del.t !== 'del') continue;
       if (ids.has(del.id) || changedBy(deck, del).some(({ id }) => ids.has(id)))
@@ -135,27 +136,23 @@ const brokenMoves = (moves, refused) =>
  * Does what it can of a list of operations. A move lands whole or not at all.
  *
  * @param {Deck} deck
- * @param {Op[]} all
+ * @param {Op[]} ops
  * @param {Iterable<string>} unlock
  * @param {Entry[]} others what may not be written over
  */
-function land(deck, all, unlock, others) {
-  /** @type {Refusal[]} */
-  const wrong = [];
-  const ops = all.filter((op) => {
-    const message = malformed(op);
-    if (message) wrong.push({ op, why: 'invalid', message });
-    return !message;
-  });
+function land(deck, ops, unlock, others) {
   const allowed = new Set(unlock);
   const moves = movesIn(deck, ops);
   /** @type {Map<Op, Refusal>} */
   let banned = new Map();
+  for (const op of ops) {
+    const message = malformed(op);
+    if (message) banned.set(op, { op, why: 'invalid', message });
+  }
   for (;;) {
     const result = attempt(deck, ops, allowed, others, banned);
     const next = new Map([...brokenMoves(moves, result.refused), ...banned]);
-    if (next.size === banned.size)
-      return { ...result, refused: [...wrong, ...result.refused.values()] };
+    if (next.size === banned.size) return { ...result, refused: [...result.refused.values()] };
     banned = next;
   }
 }

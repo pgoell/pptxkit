@@ -36,7 +36,7 @@ Two runs at once in one checkout share `verify-out/`, so run one at a time. Two 
 
 ## Drive
 
-The flows that must always work are the ones in [features/install.md](features/install.md), [features/round-trip.md](features/round-trip.md) and [features/deck.md](features/deck.md).
+The flows that must always work are the ones in [features/install.md](features/install.md), [features/round-trip.md](features/round-trip.md), [features/powerpoint.md](features/powerpoint.md) and [features/deck.md](features/deck.md).
 
 For a change that reads or writes a `.pptx`, also open the result in PowerPoint. Only PowerPoint shows whether it repairs the file, and this machine has none. Write the file to `verify-out/`, and say under "Not checked" in the pull request what a person has to open and what they should look for. LibreOffice opening a file is no proof that PowerPoint will.
 

@@ -20,7 +20,7 @@ const ENTITIES = new Map([
 ]);
 
 /** @param {string} text */
-const decode = (text) =>
+export const decode = (text) =>
   text.replace(/&(?:#x([\da-f]+)|#(\d+)|(\w+));/gi, (whole, hex, decimal, name) => {
     if (name) return ENTITIES.get(name) ?? whole;
     return String.fromCodePoint(hex ? Number.parseInt(hex, 16) : Number(decimal));

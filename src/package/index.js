@@ -1,4 +1,4 @@
-import { append, cut, firstTag, tagsOf } from './xml.js';
+import { append, cut, firstTag, tagsOf } from '../xml/index.js';
 import { nameKey, pack, readZip, unpack, writeZip } from './zip.js';
 
 /**
@@ -27,6 +27,9 @@ const folderOf = (name) => name.slice(0, name.lastIndexOf('/') + 1);
 
 /** @param {string} name the part, or '' for the file itself */
 const linksName = (name) => `${folderOf(name)}_rels/${name.slice(folderOf(name).length)}.rels`;
+
+/** @param {string} name */
+const extensionOf = (name) => /\.([^./]*)$/.exec(name)?.[1]?.toLowerCase();
 
 /** @param {string} name */
 const isPart = (name) =>
@@ -175,7 +178,7 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
 
   /** @param {string} name */
   function typeOf(name) {
-    const extension = /\.([^./]*)$/.exec(name)?.[1]?.toLowerCase();
+    const extension = extensionOf(name);
     const tag =
       ownType(name) ??
       firstTag(
@@ -187,17 +190,22 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
   }
 
   /**
+   * Declares a part's type. The first picture of a kind declares it for all of
+   * its kind, as Office does.
+   *
    * @param {string} name
    * @param {string} contentType
    */
-  const setType = (name, contentType) =>
-    setIndex(
-      TYPES,
-      append(index(TYPES), 'Override', {
-        PartName: `/${asAddress(name)}`,
-        ContentType: contentType,
-      }),
-    );
+  function setType(name, contentType) {
+    const extension = extensionOf(name);
+    const known = typeOf(name);
+    if (known === contentType) return;
+    const isKind = !known && extension && contentType.startsWith('image/');
+    const [local, key] = isKind
+      ? ['Default', { Extension: extension }]
+      : ['Override', { PartName: `/${asAddress(name)}` }];
+    setIndex(TYPES, append(index(TYPES), local, { ...key, ContentType: contentType }));
+  }
 
   /**
    * Forgets a part, its links, and the content types of both.
@@ -223,6 +231,69 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
     [...tagsOf(index(linksName(name)))].filter(
       (tag) => tag.local === 'Relationship' && tag.kind !== 'close',
     );
+
+  /**
+   * @param {string} from
+   * @param {string} id
+   * @param {string} part
+   */
+  function retarget(from, id, part) {
+    const tag = linkTags(from).find(({ attributes }) => attributes.Id === id);
+    if (!tag) return;
+    const Target = asAddress(relative(from, part));
+    const rest = cut(index(linksName(from)), tag);
+    setIndex(linksName(from), append(rest, 'Relationship', { ...tag.attributes, Target }));
+  }
+
+  /**
+   * A copy of a part under a new name in the same folder, with copies of the
+   * parts it links to.
+   *
+   * @param {string} name
+   * @param {(link: Link) => boolean} isShared whether the copy may link to the same part
+   * @param {Map<string, string>} copies
+   * @returns {Promise<string>}
+   */
+  async function copy(name, isShared, copies) {
+    const known = copies.get(name);
+    if (known) return known;
+    const fresh = freeName(name);
+    copies.set(name, fresh);
+    setType(fresh, typeOf(name) ?? 'application/octet-stream');
+    put(fresh, await read(name));
+    const list = index(linksName(name));
+    if (!list) return fresh;
+    if (typeOf(linksName(fresh)) !== LINKS_TYPE) setType(linksName(fresh), LINKS_TYPE);
+    setIndex(linksName(fresh), list);
+    for (const { id, part, ...link } of linksOf(name)) {
+      if (part && !isShared({ id, part, ...link }))
+        retarget(fresh, id, await copy(part, isShared, copies));
+    }
+    return fresh;
+  }
+
+  /**
+   * A name like this one that no part has yet: `slide7.xml` for `slide1.xml`.
+   *
+   * @param {string} name
+   */
+  function freeName(name) {
+    const [, stem = name, end = ''] = /^(.*?)\d*(\.[^./]*)?$/.exec(name) ?? [];
+    let number = 1;
+    while (find(`${stem}${number}${end}`)) number++;
+    return `${stem}${number}${end}`;
+  }
+
+  /**
+   * @param {string} from
+   * @returns {Link[]}
+   */
+  const linksOf = (from) =>
+    linkTags(from).map(({ attributes: { Id = '', Type = '', Target = '', TargetMode } }) => {
+      const external = TargetMode === 'External';
+      const part = external ? undefined : findPart(resolve(from, Target) ?? '');
+      return { id: Id, type: Type, target: Target, external, ...(part && { part }) };
+    });
 
   return {
     /** The names of all parts, such as `ppt/slides/slide1.xml`, in the order of the file. */
@@ -288,16 +359,18 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
      * @param {string} name
      * @returns {Link[]}
      */
-    links(name) {
-      const from = name && mustHave(name);
-      return linkTags(from).map(
-        ({ attributes: { Id = '', Type = '', Target = '', TargetMode } }) => {
-          const external = TargetMode === 'External';
-          const part = external ? undefined : findPart(resolve(from, Target) ?? '');
-          return { id: Id, type: Type, target: Target, external, ...(part && { part }) };
-        },
-      );
-    },
+    links: (name) => linksOf(name && mustHave(name)),
+
+    freeName,
+
+    /**
+     * Copies a part under a new name, with its links and the parts they lead to,
+     * and returns the name. Nothing links to the copy yet.
+     *
+     * @param {string} name
+     * @param {(link: Link) => boolean} isShared whether the copy may link to the same part
+     */
+    copy: (name, isShared) => copy(mustHave(name), isShared, new Map()),
 
     /**
      * Links a part to another one, or to a web address, and returns the link's id.

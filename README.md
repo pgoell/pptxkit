@@ -4,16 +4,33 @@ Read, draw, edit and write slide decks in JavaScript, with native PowerPoint in 
 
 A person and an agent change the same deck. A deck is a folder of JSON files. An imported `.pptx` stays beside them, and the export patches it, so what pptxkit does not understand goes back out as it came in. [The design](https://github.com/pgoell/decks/blob/master/docs/engine-design.md) says why, and lists the order of work.
 
-Work in progress. Opening a `.pptx` as its parts and saving it works, and every part you did not change stays as it was:
+Work in progress. A PowerPoint file can be edited as a deck. The export writes the changes into the original, and whatever nobody changed keeps its bytes:
 
 ```js
-import { openPackage } from 'pptxkit/pptx';
+import { apply } from 'pptxkit';
+import { exportPptx, importPptx, pull } from 'pptxkit/pptx';
 
-const pptx = await openPackage(bytes);
-const slide = 'ppt/slides/slide1.xml';
-pptx.write(slide, (await pptx.text(slide)).replace('Draft', 'Final'));
-const saved = await pptx.save();
+const { deck, assets, report } = await importPptx(original); // report: what can only be moved, such as SmartArt
+const [slide] = Object.values(deck.slides);
+const [title] = Object.keys(slide.blocks);
+const next = apply(deck, {
+  id: crypto.randomUUID(),
+  actor: 'ann',
+  base: deck.version,
+  onStale: 'refuse',
+  ops: [{ t: 'set', id: title, path: 'content/paras', value: [{ runs: [{ text: 'Final' }] }] }],
+});
+const exported = await exportPptx(next.deck, assets, original);
+// exported.file: the .pptx. exported.report: what could not be written.
+
+const { tx } = await pull(exported, editedInPowerPoint); // apply it like any other transaction
 ```
+
+Lengths and text sizes are in px on a slide of 1920 x 1080, so 2 px are 1 pt. A colour is `#1f3864`, `accent1`, or a theme colour with a change such as `accent1+lumMod:75000`.
+
+Nobody has opened an export in PowerPoint yet ([#12](https://github.com/pgoell/pptxkit/issues/12)). New slides, tables and charts cannot be written yet. `pull` sees only what a deck can hold: a shadow that was added in PowerPoint stays in that file.
+
+`openPackage` from `pptxkit/pptx` gives the parts of a file, for anything else.
 
 A deck can be changed by several writers at once. As a folder, it is JSON that an agent edits like any other file:
 

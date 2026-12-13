@@ -1,0 +1,102 @@
+/** @typedef {import('../xml/index.js').Element} Element */
+
+/** The namespaces that new XML uses, by prefix. */
+export const NAMESPACES = {
+  a: 'http://schemas.openxmlformats.org/drawingml/2006/main',
+  p: 'http://schemas.openxmlformats.org/presentationml/2006/main',
+  r: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+};
+
+export const RELATION = `${NAMESPACES.r}/`;
+export const CONTENT = 'application/vnd.openxmlformats-officedocument.';
+
+/** The children of `presentation`, as far as anything here is put among them. */
+export const IN_MAIN = ['sldMasterIdLst', 'notesMasterIdLst', 'handoutMasterIdLst', 'sldIdLst'];
+
+const EMU = 6350;
+
+/** Four digits give back the exact number, and hide what a division by 6350 leaves. */
+const round = (/** @type {number} */ value) => Math.round(value * 1e4) / 1e4;
+
+/** @param {string | undefined} emu */
+export const toPx = (emu) => round(Number(emu) / EMU);
+
+/** @param {number} px */
+export const toEmu = (px) => String(Math.round(px * EMU));
+
+/** @param {string | undefined} angle */
+export const toDegrees = (angle) => round(Number(angle ?? 0) / 60_000);
+
+/** @param {string | undefined} size in hundredths of a point; a point is 2 px */
+export const toTextPx = (size) => round(Number(size) / 50);
+
+/** @param {string | undefined} value */
+export const toFlag = (value) => value === '1' || value === 'true';
+
+/** @param {{ type: string }} link @returns {string} such as `slide` */
+export const kindOf = (link) => link.type.split('/').at(-1) ?? '';
+
+/**
+ * The ids of the links that an element uses itself, with the attribute's name.
+ *
+ * @param {Element} element
+ */
+export const linkIdsOf = ({ attributes, scope }) =>
+  Object.entries(attributes)
+    .filter(([name, value]) => {
+      const [prefix = '', local] = name.split(':');
+      return local && value && scope[prefix]?.endsWith('/officeDocument/2006/relationships');
+    })
+    .map(([name, id]) => ({ name, id }));
+
+/**
+ * @param {Element | undefined} element
+ * @param {string} local
+ * @returns {string | undefined} the id in an attribute such as `r:embed`
+ */
+export const linkId = (element, local) =>
+  element && linkIdsOf(element).find(({ name }) => name.endsWith(`:${local}`))?.id;
+
+const SCHEME =
+  /^(bg1|tx1|bg2|tx2|accent[1-6]|hlink|folHlink|dk1|lt1|dk2|lt2|phClr|bg1|black|white)$/;
+const CHANGES =
+  /^(alpha|alphaMod|alphaOff|tint|shade|hue|hueMod|hueOff|sat|satMod|satOff|lum|lumMod|lumOff):-?\d{1,9}$|^(comp|inv|gray|gamma|invGamma)$/;
+
+/**
+ * A colour as text: `#1f3864` or `accent1`, then how it is changed, as in
+ * `accent1+lumMod:75000`. The numbers are PowerPoint's: 100000 is all of it.
+ *
+ * @param {Element | undefined} holder what the colour lies in, such as a solidFill
+ * @returns {string | undefined} undefined for a kind of colour that has no such text
+ */
+export function readColor(holder) {
+  const color = holder?.children[0];
+  if (!color) return undefined;
+  const { val, lastClr } = color.attributes;
+  const hex = color.local === 'srgbClr' ? val : color.local === 'sysClr' ? lastClr : undefined;
+  const name = color.local === 'schemeClr' || color.local === 'prstClr' ? val : undefined;
+  const base = hex ? `#${hex.toLowerCase()}` : name;
+  if (!base) return undefined;
+  const changes = color.children.map(
+    ({ local, attributes }) => `+${local}${attributes.val ? `:${attributes.val}` : ''}`,
+  );
+  return base + changes.join('');
+}
+
+/**
+ * @param {unknown} color
+ * @returns {string | undefined} undefined if it is no colour that can be written
+ */
+export function colorXml(color) {
+  if (typeof color !== 'string') return undefined;
+  const [base = '', ...changes] = color.split('+');
+  const hex = /^#([\da-f]{6})$/i.exec(base)?.[1];
+  if ((!hex && !SCHEME.test(base)) || !changes.every((change) => CHANGES.test(change)))
+    return undefined;
+  const kind = hex ? 'srgbClr' : /^(black|white)$/.test(base) ? 'prstClr' : 'schemeClr';
+  const inside = changes.map((change) => {
+    const [name, value] = change.split(':');
+    return `<a:${name}${value ? ` val="${value}"` : ''}/>`;
+  });
+  return `<a:${kind} val="${hex?.toUpperCase() ?? base}">${inside.join('')}</a:${kind}>`;
+}

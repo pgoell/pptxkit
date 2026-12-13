@@ -11,7 +11,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.js",
-    "./pptx": "./src/package/index.js",
+    "./pptx": "./src/pptx/index.js",
     "./node": "./src/node/index.js"
   },
   "files": [

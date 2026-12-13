@@ -266,6 +266,7 @@ test('a save killed at any point is whole again at the next open', {
   await host.apply(txOf('ann', 0, [{ t: 'set', id: 's3', path: 'notes', value: ['x'] }]));
   const before = await host.read();
   const seen = { before: 0, after: 0 };
+  const stops = new Set();
   for (let dieAt = 1; ; dieAt++) {
     const copy = join(root, `die${dieAt}`);
     cpSync(dir, copy, { recursive: true });
@@ -278,7 +279,10 @@ test('a save killed at any point is whole again at the next open', {
     assert.ok(!existsSync(join(copy, '.deck/refused.jsonl')));
     if (status === 0) break;
     seen[deck.version === 1 ? 'before' : 'after']++;
+    stops.add(stderr.replace('stopped before ', ''));
   }
+  for (const stop of ['log.jsonl writeFile', 'log.jsonl sync', 'draft sync', 'renameSync'])
+    assert.ok(stops.has(stop), `${stop} is not among ${[...stops]}`);
   assert.ok(seen.before > 5 && seen.after > 5, JSON.stringify(seen));
 });
 

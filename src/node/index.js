@@ -38,7 +38,7 @@ async function takeIn(store, copies) {
   });
   const isNewSlide = (/** @type {Refusal} */ { op }) => op.t === 'add' && op.in === 'slides';
   for (const { op, message } of result.refused.filter(isNewSlide)) {
-    copies.problems.push({ file: slideFile(op.id), message });
+    copies.report(slideFile(op.id), message);
   }
   const refused = result.refused.filter((refusal) => !isNewSlide(refusal));
   if (refused.length > 0) await store.noteRefused(refused);

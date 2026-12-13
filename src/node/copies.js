@@ -10,6 +10,7 @@ import { pathsOf } from './store.js';
  * @typedef {import('./store.js').Store} Store
  *
  * @typedef {{ file: string, message: string }} Problem
+ * @typedef {{ file: string, say: () => string }} Fault a problem whose message can name the deck's version, which a change in the same call still raises
  * @typedef {{ label: unknown, version: number, value: any, unlock: string[] }} Copy what a file says, and the version it was written from; -1 if there is no log that knows
  */
 
@@ -35,13 +36,25 @@ export class Copies {
   main;
   /** @type {Map<string, Copy>} */
   slides = new Map();
-  /** @type {Problem[]} */
-  problems = [];
+  /** @type {Fault[]} */
+  #faults = [];
   /** @type {Map<string, string | undefined>} what each file held; undefined if it could not be read */
   texts = new Map();
 
   /** @param {string} file */
-  isBroken = (file) => this.problems.some((problem) => problem.file === file);
+  isBroken = (file) => this.#faults.some((fault) => fault.file === file);
+
+  /**
+   * @param {string} file
+   * @param {string | (() => string)} message
+   */
+  report = (file, message) =>
+    this.#faults.push({ file, say: typeof message === 'string' ? () => message : message });
+
+  /** @returns {Problem[]} */
+  get problems() {
+    return this.#faults.map(({ file, say }) => ({ file, message: say() }));
+  }
 
   /**
    * What was edited in the files, as one transaction, so that a block can move
@@ -88,6 +101,14 @@ export class Copies {
   }
 }
 
+class WrongVersion extends Error {
+  /** @param {() => string} say */
+  constructor(say) {
+    super(say());
+    this.say = say;
+  }
+}
+
 /**
  * @param {string} dir
  * @param {Store} [store] left out for a folder that has no log yet
@@ -104,8 +125,9 @@ export async function readCopies(dir, store) {
     if (!store) return -1;
     const version = store.versionOf(label) ?? (isNew ? store.deck.version : undefined);
     if (version !== undefined) return version;
-    throw new Error(
-      `${label === undefined ? 'It has no version' : `This deck never had version ${JSON.stringify(label)}`}. Put back the version that ${file} had when you read it. To take your edit as it is, over all later ones, use ${JSON.stringify(store.label(store.deck.version))}.`,
+    throw new WrongVersion(
+      () =>
+        `${label === undefined ? 'It has no version' : `This deck never had version ${JSON.stringify(label)}`}. Put back the version that ${file} had when you read it. To take your edit as it is, over all later ones, use ${JSON.stringify(store.label(store.deck.version))}.`,
     );
   }
 
@@ -127,7 +149,10 @@ export async function readCopies(dir, store) {
     } catch (error) {
       if (error instanceof NewerFormat) throw error;
       if (!copies.texts.has(file)) copies.texts.set(file, undefined);
-      copies.problems.push({ file, message: /** @type {Error} */ (error).message });
+      copies.report(
+        file,
+        error instanceof WrongVersion ? error.say : /** @type {Error} */ (error).message,
+      );
       return undefined;
     }
   }

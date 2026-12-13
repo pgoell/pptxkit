@@ -83,15 +83,14 @@ async function heldSlides({ pptx, origin, deck }, links) {
  * the one before it.
  *
  * @param {Xml} xml
- * @param {string[]} numbers the slides in their new order, as the file numbers them
- * @param {number[]} ranks the place that each had
+ * @param {{ number: string, rank: number, isKept: boolean }[]} slides in their new order, also those that go: `rank` is the place that each had
  */
-function arrangeSections(xml, numbers, ranks) {
+function arrangeSections(xml, slides) {
   const lists = [...walk(child(xml.root, 'extLst'))].filter(
     ({ local, parent }) => local === 'sldIdLst' && parent?.local === 'section',
   );
   if (lists.length === 0) return;
-  const stays = unmoved(ranks);
+  const stays = unmoved(slides.map(({ rank }) => rank));
   const entries = new Map(
     lists.flatMap((list, section) =>
       list.children.map((each) => [each.attributes.id ?? '', { section, text: xml.slice(each) }]),
@@ -99,11 +98,11 @@ function arrangeSections(xml, numbers, ranks) {
   );
   const texts = lists.map(() => '');
   let section = 0;
-  for (const [i, number] of numbers.entries()) {
+  for (const [i, { number, isKept }] of slides.entries()) {
     const entry = entries.get(number);
     if (!entry) continue;
     if (stays.has(i)) section = Math.max(section, entry.section);
-    texts[section] += entry.text;
+    if (isKept) texts[section] += entry.text;
   }
   xml.splice(
     lists.map((list, i) => {
@@ -147,15 +146,17 @@ async function arrangeSlides(job) {
   const items = child(xml.root, 'sldIdLst')?.children ?? [];
   const kept = await dropSlides(job, before, items);
   const slides = { ...origin.deck.slides, ...deck.slides };
-  const order = inOrder(slides).flatMap(([id]) => (kept.includes(id) ? [id] : []));
+  const all = inOrder(slides).flatMap(([id]) => {
+    const rank = before.indexOf(id);
+    const number = items[rank]?.attributes.id ?? '';
+    return rank < 0 ? [] : [{ id, rank, number, isKept: kept.includes(id) }];
+  });
+  const stays = all.filter(({ isKept }) => isKept);
   const [first, last] = [items[0], items.at(-1)];
-  if (!first || !last || order.join() === before.join()) return;
-  const ranks = order.map((id) => before.indexOf(id));
-  const moved = ranks.map((rank) => /** @type {Element} */ (items[rank]));
-  const numbers = moved.map(({ attributes }) => attributes.id ?? '');
-  const texts = moved.map((item) => xml.slice(item));
+  if (!first || !last || stays.map(({ id }) => id).join() === before.join()) return;
+  const texts = stays.map(({ rank }) => xml.slice(/** @type {Element} */ (items[rank])));
   xml.replace({ start: first.start, end: last.end }, texts.join(''));
-  arrangeSections(xml, numbers, ranks);
+  arrangeSections(xml, all);
 }
 
 /**

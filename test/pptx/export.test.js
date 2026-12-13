@@ -272,7 +272,7 @@ test('slides are ordered, hidden and deleted, and sections follow', async () => 
   const sections = [
     ...(parts['ppt/presentation.xml'] ?? '').matchAll(/<p14:sldIdLst>(.*?)<\/p14:sldIdLst>/g),
   ].map((found) => found[1]);
-  assert.deepEqual(sections, ['<p14:sldId id="257"/><p14:sldId id="256"/>', '']);
+  assert.deepEqual(sections, ['', '<p14:sldId id="257"/><p14:sldId id="256"/>']);
 });
 
 test('a slide that another one links to is not deleted, and the report says so', async () => {

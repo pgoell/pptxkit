@@ -91,8 +91,14 @@ export const linkId = (element, local) =>
 
 const SCHEME =
   /^(bg1|tx1|bg2|tx2|accent[1-6]|hlink|folHlink|dk1|lt1|dk2|lt2|phClr|bg1|black|white)$/;
-const CHANGES =
-  /^(alpha|alphaMod|alphaOff|tint|shade|hue|hueMod|hueOff|sat|satMod|satOff|lum|lumMod|lumOff):-?\d{1,9}$|^(comp|inv|gray|gamma|invGamma)$/;
+
+/** How a colour can be changed, and what number each way takes, as the schema has it. */
+const CHANGES = [
+  /^(alpha|tint|shade):(\d{1,5}|100000)$/,
+  /^(alphaMod|hue|hueMod|satMod|lumMod):\d{1,9}$/,
+  /^(alphaOff|hueOff|sat|satOff|lum|lumOff):-?\d{1,9}$/,
+  /^(comp|inv|gray|gamma|invGamma)$/,
+];
 
 /**
  * A colour as text: `#1f3864` or `accent1`, then how it is changed, as in
@@ -123,7 +129,10 @@ export function colorXml(color) {
   if (typeof color !== 'string') return undefined;
   const [base = '', ...changes] = color.split('+');
   const hex = /^#([\da-f]{6})$/i.exec(base)?.[1];
-  if ((!hex && !SCHEME.test(base)) || !changes.every((change) => CHANGES.test(change)))
+  if (
+    (!hex && !SCHEME.test(base)) ||
+    !changes.every((change) => CHANGES.some((kind) => kind.test(change)))
+  )
     return undefined;
   const kind = hex ? 'srgbClr' : /^(black|white)$/.test(base) ? 'prstClr' : 'schemeClr';
   const inside = changes.map((change) => {

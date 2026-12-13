@@ -284,3 +284,15 @@ test('a copied part takes a name that no folder has', async () => {
   );
   assert.ok((await openPackage(out.file)).parts().includes('ppt/charts/chart3.xml'));
 });
+
+test('a character that no file can hold is named, and a soft break is a break', async () => {
+  const { out, again } = await trip([
+    set('s256-2', 'content/paras', words('a\u0001b\vc')),
+    set('s256-3', 'content/fill', '#ff0000+alpha:-5'),
+    set('s258', 'notes', undefined),
+  ]);
+  assert.deepEqual(whats(out), ['characters that no file can hold', 'content/fill']);
+  assert.equal(again.slides.s256?.blocks['s256-2']?.content.paras[0].runs[0].text, 'ab\nc');
+  assert.deepEqual(Object.keys(again.slides.s258?.blocks ?? {}).length, 1);
+  assert.ok(!(await openPackage(out.file)).parts().some((part) => part.includes('notes')));
+});

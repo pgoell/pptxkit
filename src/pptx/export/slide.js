@@ -1,3 +1,4 @@
+import { same } from '../../deck/index.js';
 import { child, fitted, walk, Xml } from '../../xml/index.js';
 import { kindOf, own, RELATION } from '../ooxml.js';
 import { inOrder } from '../order.js';
@@ -232,7 +233,7 @@ class SlideWriter {
       else if (name !== 'layout' || !this.relayout()) job.lose({ what: name, slide: this.id });
     }
     if (Object.keys(slide.builds).length > 0) job.lose({ what: 'builds', slide: this.id });
-    if (changed(before, slide).includes('notes'))
+    if (!same(before.notes, slide.notes ?? []))
       await writeNotes(job, this.id, from, slide.notes ?? []);
   }
 

@@ -100,12 +100,17 @@ export function* walk(element) {
   }
 }
 
+const NEVER = /[^\t\n\r\x20-￿]|[￾￿]/;
+
+/** @param {string} text whether XML can hold all of it */
+export const isWritten = (text) => text.isWellFormed() && !NEVER.test(text);
+
 /**
  * Text as XML may hold it: without the characters that no XML may hold.
  *
  * @param {string} text
  */
-export const written = (text) => encode(text.toWellFormed().replace(/[^\t\n\r\x20-￿]|[￾￿]/g, ''));
+export const written = (text) => encode(text.toWellFormed().replace(new RegExp(NEVER, 'g'), ''));
 
 /**
  * @param {string} tag

@@ -329,8 +329,9 @@ const CONTENT = {
   },
   geom(xml, value) {
     const holder = child(xml.root, 'spPr');
-    if (!holder || !PRESETS.has(value)) return false;
-    const geom = `<a:prstGeom prst="${value}"><a:avLst/></a:prstGeom>`;
+    const name = value ?? 'rect';
+    if (!holder || !PRESETS.has(name)) return false;
+    const geom = `<a:prstGeom prst="${name}"><a:avLst/></a:prstGeom>`;
     xml.put(holder, ['prstGeom', 'custGeom'], geom, PROPERTIES);
     return true;
   },

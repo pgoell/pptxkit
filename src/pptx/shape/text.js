@@ -1,5 +1,5 @@
 import { isObject, same } from '../../deck/index.js';
-import { child, fitted, written, Xml } from '../../xml/index.js';
+import { child, fitted, isWritten, written, Xml } from '../../xml/index.js';
 import { colorXml, linkId, own, readColor, toFlag, toTextPx } from '../ooxml.js';
 
 /**
@@ -35,6 +35,8 @@ const LOOK = [
 const FILLS = ['solidFill', 'noFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill'];
 /** What a spell checker and the keyboard leave in a run, which splits a word in two. */
 const NOISE = ['lang', 'altLang', 'dirty', 'err', 'noProof', 'smtClean', 'smtId', 'bmk'];
+/** What PowerPoint puts on the clipboard for a line break inside a paragraph. */
+const SOFT_BREAK = '\v';
 const FIELD_ID = '{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}';
 
 /**
@@ -329,6 +331,7 @@ function writeLook(xml, from, run, links, lose) {
  */
 function writeRun(xml, from, run, links, lose) {
   const look = writeLook(xml, from, run, links, lose);
+  if (!isWritten(run.text.replaceAll(SOFT_BREAK, ''))) lose('characters that no file can hold');
   const text = (/** @type {string} */ value) => `<a:t>${written(value)}</a:t>`;
   const there = from?.first.parent?.scope ?? xml.scope;
   if (run.field !== undefined) {
@@ -341,6 +344,7 @@ function writeRun(xml, from, run, links, lose) {
     );
   }
   return run.text
+    .replaceAll(SOFT_BREAK, '\n')
     .split(/(\n)/)
     .filter(Boolean)
     .map((piece) =>
@@ -402,11 +406,14 @@ function writePara(xml, from, para, links, lose) {
  * @param {Lose} lose
  */
 export function writeParas(xml, body, paras, links, lose) {
-  const olds = parasIn(body).map((element) => readPara(xml, element, links));
+  const piece = new Xml(xml.slice(body), body.scope);
+  const elements = parasIn(piece.root);
+  const olds = elements.map((element) => readPara(piece, element, links));
   const news = pair(olds, paras, (a, b) => same(a.para, b)).map(({ item, from, isSame }) =>
-    isSame && from ? xml.slice(from.element) : writePara(xml, from, item, links, lose),
+    isSame && from ? piece.slice(from.element) : writePara(piece, from, item, links, lose),
   );
-  const start = olds[0]?.element.start ?? body.innerEnd;
-  const end = olds.at(-1)?.element.end ?? body.innerEnd;
-  xml.replace({ start, end }, news.join('') || fitted('<a:p/>', body.scope));
+  const start = elements[0]?.start ?? piece.root.innerEnd;
+  const end = elements.at(-1)?.end ?? piece.root.innerEnd;
+  piece.replace({ start, end }, news.join('') || fitted('<a:p/>', body.scope));
+  xml.replace(body, piece.text);
 }

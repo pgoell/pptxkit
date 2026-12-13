@@ -93,18 +93,17 @@ class SlideWriter {
    */
   startNew(id, block) {
     const { type, asset } = block.content;
+    if (!newShape(block, 'rId0')) {
+      this.lose(id, type);
+      return undefined;
+    }
     const picture =
       type === 'image' && typeof asset === 'string' ? this.links.picture(asset) : undefined;
     if (type === 'image' && !picture) {
       this.lose(id, 'image', 'There is no such picture, or PowerPoint does not show its kind.');
       return undefined;
     }
-    const text = newShape(block, picture);
-    if (!text) {
-      this.lose(id, type);
-      return undefined;
-    }
-    const shape = new Xml(text);
+    const shape = new Xml(newShape(block, picture) ?? '');
     const name = /** @type {Element} */ (child(shape.root.children[0], 'cNvPr'));
     shape.set(name, { id: String(this.nextId()) });
     if (own(this.before.blocks, id)) {
@@ -129,8 +128,13 @@ class SlideWriter {
       const isHere = Object.hasOwn(this.slide.blocks, id);
       const shape = /** @type {import('../read.js').ReadShape} */ (origin.shapes.get(id));
       if (isHere) yield id;
-      else if (this.job.hasBlock(id) && !canCopy(shape, this.from)) {
-        const why = 'It would not work on another slide, so it is still here.';
+      const others = isHere ? [] : this.job.slidesWith(id);
+      if (others.length === 0) continue;
+      const isGone = !others.some((slide) => this.job.isWritten(slide));
+      if (isGone || !canCopy(shape, this.from)) {
+        const why = isGone
+          ? 'The slide it was moved to cannot be written, so it is still here.'
+          : 'It would not work on another slide, so it is still here.';
         this.job.lose({ what: 'moved block', slide: this.id, block: id }, why);
         yield id;
       }
@@ -207,8 +211,9 @@ class SlideWriter {
       unglue(this.xml, (id) => gone.has(id));
     }
     for (const [id, { content }] of Object.entries(this.before.blocks)) {
-      const now = own(this.slide.blocks, id)?.content.paras;
-      if (!areParas(now) || now.length >= (content.paras?.length ?? 0)) continue;
+      const block = own(this.slide.blocks, id);
+      const now = block?.content.paras ?? [];
+      if (!block || !areParas(now) || now.length >= (content.paras?.length ?? 0)) continue;
       const count = Math.max(1, now.length);
       const shape = String(this.job.origin.shapes.get(id)?.shape);
       const { stopped } = stopAnimating(this.xml, (target) => {
@@ -239,7 +244,9 @@ class SlideWriter {
 
   relayout() {
     const { job, slide, from } = this;
-    const isLayout = Object.hasOwn(job.deck.layouts, slide.layout);
+    const isLayout =
+      Object.hasOwn(job.deck.layouts, slide.layout) &&
+      Object.hasOwn(job.origin.deck.layouts, slide.layout);
     const layout = isLayout ? job.origin.parts.get(slide.layout)?.part : undefined;
     if (!layout) return false;
     const old = job.pptx.links(from.part).find((link) => kindOf(link) === 'slideLayout');
@@ -256,15 +263,7 @@ class SlideWriter {
     if (this.xml.text !== from.xml.text) this.tidy();
     await this.settle();
     if (this.xml.text !== from.xml.text) {
-      const links = job.pptx.links(from.part);
-      const used = await job.usedIn(this.xml, links);
-      const before = await job.usedIn(from.xml, from.links);
-      for (const link of links) {
-        const isNew = !from.links.some(({ id }) => id === link.id);
-        const isNamed = !['slideLayout', 'notesSlide'].includes(kindOf(link));
-        if (isNamed && !used.has(link.id) && (isNew || before.has(link.id)))
-          job.pptx.unlink(from.part, link.id);
-      }
+      await job.dropLinks(from.part, from.xml, this.xml, from.links);
       job.pptx.write(from.part, this.xml.text);
     }
     return pieces.map(({ id }) => id);

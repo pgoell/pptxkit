@@ -47,6 +47,8 @@ async function copyLink(pptx, link, to) {
 }
 
 /**
+ * A SmartArt without its picture is fine: PowerPoint draws it anew.
+ *
  * @param {Package} pptx
  * @param {string} data the copied data of a SmartArt
  * @param {Link[]} links of the slide it comes from
@@ -57,8 +59,8 @@ async function copyDrawing(pptx, data, links, to) {
   const name = drawingIn(xml);
   const link = links.find(({ id }) => id === name?.attributes.relId);
   const copy = link && (await copyLink(pptx, link, to));
-  if (!name || !copy) return;
-  xml.set(name, { relId: copy.id });
+  if (!name) return;
+  xml.set(name, { relId: copy?.id });
   pptx.write(data, xml.text);
 }
 

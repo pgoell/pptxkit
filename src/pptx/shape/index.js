@@ -1,4 +1,4 @@
-import { child, fitted, walk, Xml } from '../../xml/index.js';
+import { child, fitted, isWritten, walk, Xml } from '../../xml/index.js';
 import {
   colorXml,
   isWritable,
@@ -361,7 +361,7 @@ const BLOCK = {
  * @param {unknown} value
  */
 function rename(xml, attribute, value) {
-  if (value !== undefined && typeof value !== 'string') return false;
+  if (value !== undefined && (typeof value !== 'string' || !isWritten(value))) return false;
   each(
     () => xml.root,
     (version) => xml.set(/** @type {Element} */ (nameOf(version())), { [attribute]: value }),

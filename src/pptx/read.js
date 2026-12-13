@@ -139,10 +139,11 @@ class Reader {
     return opened;
   }
 
-  /** @param {string} part */
+  /** An id that no slide or block can have. @param {string} part */
   #idFor(part) {
     const stem = part.replace(/^.*\/|\.[^.]*$/g, '').replace(/[^A-Za-z0-9_-]/g, '_');
-    const name = stem.slice(0, 50) || 'part';
+    const isTaken = /^s\d/.test(stem) || stem === '__proto__';
+    const name = isTaken ? `part-${stem.slice(0, 50)}` : stem.slice(0, 50) || 'part';
     let id = name;
     for (let i = 2; this.parts.has(id); i++) id = `${name}-${i}`;
     return id;
@@ -321,7 +322,7 @@ export async function readPresentation(file) {
   if (!main) throw new Error('Not a PowerPoint file: it names no main part');
   const { root } = await readXml(pptx, main);
   if (root.local !== 'presentation') throw new Error('Not a PowerPoint file: it has no slides');
-  if (Object.values(root.scope).some((uri) => uri.startsWith('http://purl.oclc.org/')))
+  if (root.scope[root.prefix.slice(0, -1)]?.startsWith('http://purl.oclc.org/'))
     throw new Error(
       'This is a Strict Open XML file. Save it as a normal .pptx in PowerPoint first.',
     );

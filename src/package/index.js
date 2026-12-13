@@ -257,10 +257,11 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
   async function copy(name, isShared, copies) {
     const known = copies.get(name);
     if (known) return known;
+    const bytes = await read(name);
     const fresh = freeName(name);
     copies.set(name, fresh);
     setType(fresh, typeOf(name) ?? 'application/octet-stream');
-    put(fresh, await read(name));
+    put(fresh, bytes);
     const list = index(linksName(name));
     if (!list) return fresh;
     if (typeOf(linksName(fresh)) !== LINKS_TYPE) setType(linksName(fresh), LINKS_TYPE);
@@ -285,12 +286,17 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
   }
 
   /**
-   * A name like this one that no part has yet: `slide7.xml` for `slide1.xml`.
+   * A name like this one that no part has yet: `slide7.xml` for `slide1.xml`. It
+   * is in another folder if a part has the name of this one's.
    *
    * @param {string} name
    */
   function freeName(name) {
-    const [, stem = name, end = ''] = /^(.*?)\d*(\.[^./]*)?$/.exec(name) ?? [];
+    const isBlocked = (/** @type {string} */ path) =>
+      [...names.keys()].some((other) => nameKey(path).startsWith(`${other}/`));
+    let path = name;
+    while (isBlocked(path)) path = `_${path}`;
+    const [, stem = path, end = ''] = /^(.*?)\d*(\.[^./]*)?$/.exec(path) ?? [];
     let number = 1;
     while (isTaken(`${stem}${number}${end}`)) number++;
     return `${stem}${number}${end}`;

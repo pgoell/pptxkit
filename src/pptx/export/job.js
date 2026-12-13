@@ -47,12 +47,41 @@ export class Job {
     this.#pictures = new Map(origin.pictures);
   }
 
-  /** Whether the deck has a block, or a copy of it. @param {string} id */
-  hasBlock = (id) =>
-    Object.values(this.deck.slides).some(
-      ({ blocks }) =>
-        Object.hasOwn(blocks, id) || Object.values(blocks).some(({ src }) => src === id),
+  /** Whether a slide of the deck goes into the file. @param {string} slide */
+  isWritten = (slide) =>
+    Object.hasOwn(this.deck.slides, slide) && Object.hasOwn(this.origin.deck.slides, slide);
+
+  /**
+   * The slides that have a block, or a copy of it.
+   *
+   * @param {string} id
+   */
+  slidesWith = (id) =>
+    Object.entries(this.deck.slides).flatMap(([slide, { blocks }]) =>
+      Object.hasOwn(blocks, id) || Object.values(blocks).some(({ src }) => src === id)
+        ? [slide]
+        : [],
     );
+
+  /**
+   * Takes out the links that an XML part used and does not use any more.
+   *
+   * @param {string} part
+   * @param {Xml} before
+   * @param {Xml} after
+   * @param {Link[]} links those that it had before
+   */
+  async dropLinks(part, before, after, links) {
+    const now = this.pptx.links(part);
+    const used = await this.usedIn(after, now);
+    const old = await this.usedIn(before, links);
+    for (const link of now) {
+      const isNew = !links.some(({ id }) => id === link.id);
+      const isNamed = !['slideLayout', 'notesSlide'].includes(kindOf(link));
+      if (isNamed && !used.has(link.id) && (isNew || old.has(link.id)))
+        this.pptx.unlink(part, link.id);
+    }
+  }
 
   /** The part that lists the slides. `finish` writes it. */
   async main() {
@@ -131,7 +160,7 @@ export class Job {
       write: (address) => {
         if (address.startsWith('#')) {
           const id = address.slice(1);
-          const slide = Object.hasOwn(this.deck.slides, id) ? parts.get(id) : undefined;
+          const slide = this.isWritten(id) ? parts.get(id) : undefined;
           return slide
             ? {
                 id: this.#link(part, 'slide', { part: slide.part }),

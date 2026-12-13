@@ -1,5 +1,5 @@
 import { isObject } from '../../deck/index.js';
-import { child, fitted, written } from '../../xml/index.js';
+import { child, fitted, isWritten, written } from '../../xml/index.js';
 import { colorXml, kindOf, own, RELATION } from '../ooxml.js';
 import { readXml, slotsIn } from '../read.js';
 import { changed, setBox } from '../shape/index.js';
@@ -23,6 +23,9 @@ async function edit({ pptx }, part, change) {
   if (xml.text !== text) pptx.write(part, xml.text);
 }
 
+/** @param {unknown} name */
+const isName = (name) => typeof name === 'string' && isWritten(name);
+
 /**
  * @param {Xml} xml
  * @param {string} name such as `accent1`
@@ -43,7 +46,7 @@ function setColor(xml, name, value) {
  */
 function setFont(xml, name, value) {
   const old = child(xml.root, 'themeElements', 'fontScheme', `${name}Font`, 'latin');
-  if (!old || typeof value !== 'string') return false;
+  if (!old || typeof value !== 'string' || !isWritten(value)) return false;
   xml.set(old, { typeface: value, panose: undefined });
   return true;
 }
@@ -103,7 +106,7 @@ async function writeNode(job, kind, id, before, after) {
   await edit(job, part, (xml) => {
     const slide = child(xml.root, 'cSld');
     for (const name of others) {
-      const canWrite = kind === 'layouts' && name === 'name' && typeof after.name === 'string';
+      const canWrite = kind === 'layouts' && name === 'name' && isName(after.name);
       if (slide && canWrite) xml.set(slide, { name: after.name });
       else lose(name);
     }
@@ -166,6 +169,7 @@ export async function writeFrame(job) {
     job.lose({ what: name });
   }
   if (deck.title === before.title) return;
+  if (!isWritten(deck.title)) return job.lose({ what: 'title' });
   const core = pptx.links('').find((link) => kindOf(link) === 'core-properties')?.part;
   if (!core) return job.lose({ what: 'title' });
   await edit(job, core, (xml) => writeTitle(xml, deck.title));

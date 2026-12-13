@@ -1,5 +1,5 @@
 import { isObject, same } from '../../deck/index.js';
-import { child, fitted, isWritten, written, Xml } from '../../xml/index.js';
+import { child, declared, fitted, isWritten, written, Xml } from '../../xml/index.js';
 import { colorXml, linkId, own, readColor, toFlag, toTextPx } from '../ooxml.js';
 
 /**
@@ -152,9 +152,9 @@ const RUN = {
   underline: (value) => typeof value === 'boolean',
   size: (value) => typeof value === 'number' && value >= 2 && value <= 8000,
   color: (value) => typeof value === 'string',
-  font: (value) => typeof value === 'string',
+  font: (value) => typeof value === 'string' && isWritten(value),
   link: (value) => typeof value === 'string',
-  field: (value) => typeof value === 'string',
+  field: (value) => typeof value === 'string' && isWritten(value),
 };
 
 /** @param {unknown} run */
@@ -319,7 +319,8 @@ function writeLook(xml, from, run, links, lose) {
     if (write) write(look, run, links, lose);
     else if (!Object.hasOwn(RUN, name)) lose(`${name} of a text`);
   }
-  return look.text === '<a:rPr/>' ? '' : look.text;
+  if (look.text === '<a:rPr/>') return '';
+  return from ? declared(look.text, from.first.scope, from.first.parent?.scope ?? {}) : look.text;
 }
 
 /**
@@ -336,17 +337,16 @@ function writeRun(xml, from, run, links, lose) {
   const there = from?.first.parent?.scope ?? xml.scope;
   if (run.field !== undefined) {
     const id = from?.first.attributes.id ?? FIELD_ID;
-    const para = from?.first.local === 'fld' && child(from.first, 'pPr');
-    const inside = `${look}${para ? xml.slice(para) : ''}${text(run.text)}`;
+    const para = from?.first.local === 'fld' ? child(from.first, 'pPr') : undefined;
+    const kept = from && para ? declared(xml.slice(para), from.first.scope, there) : '';
+    const inside = `${look}${kept}${text(run.text)}`;
     return fitted(
       `<a:fld id="${written(id)}" type="${written(run.field)}">${inside}</a:fld>`,
       there,
     );
   }
-  return run.text
-    .replaceAll(SOFT_BREAK, '\n')
-    .split(/(\n)/)
-    .filter(Boolean)
+  const pieces = run.text.replaceAll(SOFT_BREAK, '\n').split(/(\n)/).filter(Boolean);
+  return (pieces.length > 0 ? pieces : [''])
     .map((piece) =>
       fitted(piece === '\n' ? `<a:br>${look}</a:br>` : `<a:r>${look}${text(piece)}</a:r>`, there),
     )

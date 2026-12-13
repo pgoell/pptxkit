@@ -65,8 +65,8 @@ test('the report names every foreign shape, and what plays', async () => {
 
 test('a file that is no presentation, or a Strict one, is refused', async () => {
   const strict = texts['ppt/presentation.xml'].replace(
-    'http://schemas.openxmlformats.org/drawingml/2006/main',
-    'http://purl.oclc.org/ooxml/drawingml/main',
+    'http://schemas.openxmlformats.org/presentationml/2006/main',
+    'http://purl.oclc.org/ooxml/presentationml/main',
   );
   await assert.rejects(importPptx(talk({ 'ppt/presentation.xml': strict })), /Strict/);
   const document = '<w:document xmlns:w="urn:w"/>';

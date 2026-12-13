@@ -92,13 +92,28 @@ export const linkId = (element, local) =>
 const SCHEME =
   /^(bg1|tx1|bg2|tx2|accent[1-6]|hlink|folHlink|dk1|lt1|dk2|lt2|phClr|bg1|black|white)$/;
 
-/** How a colour can be changed, and what number each way takes, as the schema has it. */
-const CHANGES = [
-  /^(alpha|tint|shade):(\d{1,5}|100000)$/,
-  /^(alphaMod|hue|hueMod|satMod|lumMod):\d{1,9}$/,
-  /^(alphaOff|hueOff|sat|satOff|lum|lumOff):-?\d{1,9}$/,
-  /^(comp|inv|gray|gamma|invGamma)$/,
-];
+const MAX = 2 ** 31 - 1;
+/**
+ * How a colour can be changed, with the least and the most that the schema allows.
+ *
+ * @type {Record<string, [least: number, most: number] | []>}
+ */
+const CHANGES = {
+  ...{ alpha: [0, 100_000], tint: [0, 100_000], shade: [0, 100_000], hue: [0, 21_599_999] },
+  ...{ alphaMod: [0, MAX], alphaOff: [-100_000, 100_000], hueMod: [0, MAX], hueOff: [-MAX, MAX] },
+  ...{ sat: [-MAX, MAX], satMod: [-MAX, MAX], satOff: [-MAX, MAX] },
+  ...{ lum: [-MAX, MAX], lumMod: [-MAX, MAX], lumOff: [-MAX, MAX] },
+  ...{ comp: [], inv: [], gray: [], gamma: [], invGamma: [] },
+};
+
+/** @param {string} change such as `lumMod:75000` */
+function isChange(change) {
+  const [name = '', value] = change.split(':');
+  const [least, most] = own(CHANGES, name) ?? [];
+  if (least === undefined || most === undefined)
+    return Object.hasOwn(CHANGES, name) && value === undefined;
+  return /^-?\d{1,10}$/.test(value ?? '') && Number(value) >= least && Number(value) <= most;
+}
 
 /**
  * A colour as text: `#1f3864` or `accent1`, then how it is changed, as in
@@ -129,11 +144,7 @@ export function colorXml(color) {
   if (typeof color !== 'string') return undefined;
   const [base = '', ...changes] = color.split('+');
   const hex = /^#([\da-f]{6})$/i.exec(base)?.[1];
-  if (
-    (!hex && !SCHEME.test(base)) ||
-    !changes.every((change) => CHANGES.some((kind) => kind.test(change)))
-  )
-    return undefined;
+  if ((!hex && !SCHEME.test(base)) || !changes.every(isChange)) return undefined;
   const kind = hex ? 'srgbClr' : /^(black|white)$/.test(base) ? 'prstClr' : 'schemeClr';
   const inside = changes.map((change) => {
     const [name, value] = change.split(':');

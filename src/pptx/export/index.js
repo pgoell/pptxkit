@@ -1,4 +1,4 @@
-import { child, walk } from '../../xml/index.js';
+import { child, declared, walk } from '../../xml/index.js';
 import { kindOf, linkId, linkIdsOf, own } from '../ooxml.js';
 import { inOrder, unmoved } from '../order.js';
 import { hashOf, readPresentation, readXml } from '../read.js';
@@ -90,10 +90,13 @@ function arrangeSections(xml, slides) {
     ({ local, parent }) => local === 'sldIdLst' && parent?.local === 'section',
   );
   if (lists.length === 0) return;
-  const stays = unmoved(slides.map(({ rank }) => rank));
+  const stays = unmoved(
+    slides.map(({ rank }) => rank),
+    slides.map(({ isKept }) => (isKept ? slides.length : 1)),
+  );
   const entries = new Map(
     lists.flatMap((list, section) =>
-      list.children.map((each) => [each.attributes.id ?? '', { section, text: xml.slice(each) }]),
+      list.children.map((each) => [each.attributes.id ?? '', { section, each }]),
     ),
   );
   const texts = lists.map(() => '');
@@ -102,7 +105,8 @@ function arrangeSections(xml, slides) {
     const entry = entries.get(number);
     if (!entry) continue;
     if (stays.has(i)) section = Math.max(section, entry.section);
-    if (isKept) texts[section] += entry.text;
+    const there = /** @type {Element} */ (lists[section]).scope;
+    if (isKept) texts[section] += declared(xml.slice(entry.each), entry.each.scope, there);
   }
   xml.splice(
     lists.map((list, i) => {
@@ -202,9 +206,10 @@ async function placesOn({ deck, origin, pptx }, slide, blocks) {
  * @returns {Promise<Exported>}
  */
 export async function exportPptx(deck, assets, file) {
-  if (deck.origin?.sha256 !== (await hashOf(file)))
+  const original = new Uint8Array(file);
+  if (deck.origin?.sha256 !== (await hashOf(original)))
     throw new Error('This is not the file that the deck was imported from');
-  const origin = await readPresentation(file);
+  const origin = await readPresentation(original);
   const job = new Job(origin, deck, assets);
   const before = reachable(origin.pptx);
   /** @type {[string, Placed][]} */

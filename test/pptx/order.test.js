@@ -18,6 +18,7 @@ test('keys sort as the list does, and there is always room', () => {
   }
   assert.ok(keyBetween('9') > '9');
   assert.equal(keyBetween('a', 'a0'), 'a', 'nothing fits here');
+  assert.equal(keyBetween('x', 'x00'), 'x0');
 });
 
 test('only what moved gets a new key', () => {
@@ -26,6 +27,11 @@ test('only what moved gets a new key', () => {
   const keys = rekey([item(3), item(0), undefined, item(1), item(2), undefined]);
   assert.deepEqual([keys[1], keys[3], keys[4]], ['k0', 'k1', 'k2']);
   assert.deepEqual(keys.toSorted(), keys);
+  const nine = Array.from({ length: 9 }, (_, rank) => ({ key: `${rank + 1}`, rank }));
+  assert.deepEqual(
+    rekey([undefined, ...nine]).slice(1),
+    nine.map(({ key }) => key),
+  );
   const tied = [
     { key: 'a', rank: 0 },
     { key: 'a', rank: 1 },

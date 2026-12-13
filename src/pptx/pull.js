@@ -86,10 +86,11 @@ const canBeSame = (a, b) => a.creationId === undefined || b.creationId === undef
 const isMarkedSame = (a, b) =>
   a.creationId !== undefined && a.creationId === b.creationId && isAlike(a, b);
 
-/** @type {((a: Shape, b: Shape) => boolean)[]} */
+/** @type {((a: Shape, b: Shape) => boolean)[]} the surest signs */
+const MARKS = [(a, b) => isSameId(a, b) && isMarkedSame(a, b), isMarkedSame];
+
+/** @type {((a: Shape, b: Shape) => boolean)[]} for shapes without an id of their own, on one slide */
 const SIGNS = [
-  (a, b) => isSameId(a, b) && isMarkedSame(a, b),
-  isMarkedSame,
   (a, b) => isSameId(a, b) && isAlike(a, b) && canBeSame(a, b),
   (a, b) => isSameId(a, b) && isSamePlace(a, b),
   (a, b) => isSamePlace(a, b) && canBeSame(a, b),
@@ -221,16 +222,23 @@ class Pull {
         id,
         shapesOn(before, id).filter((shape) => this.#idOf(id, shape)),
       );
-    for (const id of Object.keys(after.deck.slides)) {
-      const news = shapesOn(after, id);
-      this.#news.set(id, news);
-      for (const [shape, was] of match(this.#olds.get(id) ?? [], news, SIGNS))
-        this.#was.set(shape, was);
-    }
+    const slides = Object.keys(after.deck.slides);
+    for (const id of slides) this.#news.set(id, shapesOn(after, id));
+    for (const id of slides) this.#match(this.#olds.get(id) ?? [], this.#news.get(id) ?? [], MARKS);
+    this.#match([...this.#olds.values()].flat(), [...this.#news.values()].flat(), [isMarkedSame]);
+    for (const id of slides) this.#match(this.#olds.get(id) ?? [], this.#news.get(id) ?? [], SIGNS);
+  }
+
+  /**
+   * @param {Shape[]} olds
+   * @param {Shape[]} news
+   * @param {((a: Shape, b: Shape) => boolean)[]} signs
+   */
+  #match(olds, news, signs) {
     const known = new Set(this.#was.values());
-    const gone = [...this.#olds.values()].flat().filter((shape) => !known.has(shape));
-    const fresh = [...this.#news.values()].flat().filter((shape) => !this.#was.has(shape));
-    for (const [shape, was] of match(gone, fresh, [isMarkedSame])) this.#was.set(shape, was);
+    const gone = olds.filter((shape) => !known.has(shape));
+    const fresh = news.filter((shape) => !this.#was.has(shape));
+    for (const [shape, was] of match(gone, fresh, signs)) this.#was.set(shape, was);
   }
 
   /** @returns {Matched} */

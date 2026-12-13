@@ -1,4 +1,4 @@
-import { NAMESPACES } from '../../xml/index.js';
+import { NAMESPACES, Xml } from '../../xml/index.js';
 import { CONTENT, IN_MAIN, kindOf, RELATION } from '../ooxml.js';
 import { notesBody, readXml } from '../read.js';
 import { areParas, isPlain, writeParas } from '../shape/text.js';
@@ -85,10 +85,13 @@ export async function writeNotes(job, slide, from, paras) {
   if (!areParas(paras)) return job.lose({ what: 'notes', slide });
   const part = from.notes ?? (await addNotes(job, from.part));
   const xml = part && (await readXml(job.pptx, part));
+  const before = xml && new Xml(xml.text);
+  const links = part ? job.pptx.links(part) : [];
   const body = xml && notesBody(xml);
-  if (!part || !body || !isPlain(body)) return job.lose({ what: 'notes', slide });
+  if (!part || !before || !body || !isPlain(body)) return job.lose({ what: 'notes', slide });
   writeParas(xml, body, paras, job.linksFrom(part), (what) =>
     job.lose({ what: `${what} in the notes`, slide }),
   );
+  await job.dropLinks(part, before, xml, links);
   job.pptx.write(part, xml.text);
 }

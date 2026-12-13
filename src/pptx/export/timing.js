@@ -57,10 +57,24 @@ function cutSteps(xml, isGone) {
   }
 }
 
+/**
+ * The version of the slide that an element is for. A program plays only one.
+ *
+ * @param {Element} element
+ */
+function versionOf(element) {
+  let each = element;
+  while (each.local !== 'timing' && each.parent) each = each.parent;
+  const { local = '', attributes = {} } = each.parent ?? {};
+  return `${local} ${attributes.Requires ?? ''}`;
+}
+
 /** @param {Xml} xml */
 const timersIn = (xml) =>
   new Set(
-    inTimings(xml).flatMap(({ local, attributes: { id } }) => (local === 'cTn' && id ? [id] : [])),
+    inTimings(xml).flatMap((each) =>
+      each.local === 'cTn' ? [`${versionOf(each)} ${each.attributes.id}`] : [],
+    ),
   );
 
 /**
@@ -76,10 +90,10 @@ export function stopAnimating(xml, isGone) {
   const stopped = cutSteps(xml, (each) => each.attributes.spid !== undefined && isGone(each));
   let waited = false;
   for (let left = timersIn(xml); ; left = timersIn(xml)) {
-    const isWaiting = cutSteps(
-      xml,
-      ({ local, attributes: { val = '' } }) => local === 'tn' && timers.has(val) && !left.has(val),
-    );
+    const isWaiting = cutSteps(xml, (each) => {
+      const timer = `${versionOf(each)} ${each.attributes.val}`;
+      return each.local === 'tn' && timers.has(timer) && !left.has(timer);
+    });
     if (!isWaiting) return { stopped, waited };
     waited = true;
   }

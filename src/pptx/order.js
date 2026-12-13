@@ -25,7 +25,8 @@ export function keyBetween(before, after) {
     if (next < '0') break;
     key += next;
   }
-  return before;
+  const start = after.slice(0, -1);
+  return key === after && start > before ? start : before;
 }
 
 /** @param {string} a @param {string} b */
@@ -46,21 +47,23 @@ export const inOrder = (nodes) =>
  * are those that were moved.
  *
  * @param {number[]} numbers
+ * @param {number[]} [weights] how much each one counts; all the same if left out
  * @returns {Set<number>}
  */
-export function unmoved(numbers) {
-  /** @type {number[]} for each length, the place where the best row of that length ends */
-  const ends = [];
-  /** @type {(number | undefined)[]} */
-  const previous = [];
-  numbers.forEach((number, place) => {
-    let length = ends.findIndex((end) => (numbers[end] ?? 0) >= number);
-    if (length < 0) length = ends.length;
-    previous[place] = ends[length - 1];
-    ends[length] = place;
-  });
+export function unmoved(numbers, weights = numbers.map(() => 1)) {
+  /** @type {{ sum: number, previous: number }[]} the best row that ends at each place */
+  const rows = [];
+  let best = -1;
+  for (const [place, number] of numbers.entries()) {
+    let [sum, previous] = [0, -1];
+    for (const [i, row] of rows.entries())
+      if (Number(numbers[i]) < number && row.sum > sum) [sum, previous] = [row.sum, i];
+    rows.push({ sum: sum + (weights[place] ?? 1), previous });
+    if (Number(rows[place]?.sum) > (rows[best]?.sum ?? 0)) best = place;
+  }
+  /** @type {Set<number>} */
   const kept = new Set();
-  for (let place = ends.at(-1); place !== undefined; place = previous[place]) kept.add(place);
+  for (let place = best; place >= 0; place = rows[place]?.previous ?? -1) kept.add(place);
   return kept;
 }
 
@@ -73,16 +76,17 @@ export function unmoved(numbers) {
  */
 export function rekey(items) {
   const known = items.flatMap((item, place) => (item ? [{ ...item, place }] : []));
-  const kept = [...unmoved(known.map(({ rank }) => rank))].map((i) => known[i]);
+  const stays = unmoved(known.map(({ rank }) => rank));
+  const kept = known.filter((_, i) => stays.has(i));
   /** @type {string[]} */
   const out = [];
   for (const place of items.keys()) {
-    const stays = kept.find((item) => item?.place === place);
-    const after = kept.findLast((item) => item && item.place > place);
-    out.push(stays?.key ?? keyBetween(out.at(-1) ?? '', after?.key));
+    const own = kept.find((item) => item.place === place);
+    const after = kept.find((item) => item.place > place);
+    out.push(own?.key ?? keyBetween(out.at(-1) ?? '', after?.key));
   }
   const isOff = (/** @type {number} */ i) =>
-    items[i] === undefined || !kept.some((item) => item?.place === i);
+    items[i] === undefined || !kept.some((item) => item.place === i);
   const isTight = out.some(
     (key, i) => isOff(i) && (key <= (out[i - 1] ?? '') || key >= (out[i + 1] ?? `${key}V`)),
   );

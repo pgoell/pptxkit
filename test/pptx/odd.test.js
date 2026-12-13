@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { openPackage } from 'pptxkit/pptx';
+import { walk, Xml } from '../../src/xml/index.js';
 import { add, set, trip } from './made-up/helpers.js';
 import { talk, texts } from './made-up/talk.js';
 
@@ -17,12 +18,10 @@ const renamed = (part) =>
     .replace(`xmlns:a="${drawing}"`, `xmlns:d="${drawing}" xmlns:a="urn:other"`)
     .replace(/<(\/?)a:/g, '<$1d:');
 
-/** Every `a:` element has the drawing namespace around it. @param {string} text */
+/** Every `a:` element means one of DrawingML. @param {string} text */
 function assertBound(text) {
-  for (const [, tag = ''] of text.matchAll(/(<a:[^>]*>)/g)) {
-    const before = text.slice(0, text.indexOf(tag) + tag.length);
-    assert.equal(before.match(/xmlns:a="([^"]*)"/g)?.at(-1), `xmlns:a="${drawing}"`, tag);
-  }
+  for (const { prefix, local, scope } of walk(new Xml(text).root))
+    if (prefix === 'a:') assert.equal(scope.a, drawing, local);
 }
 
 test('a file with other prefixes is patched with names that mean the right thing', async () => {

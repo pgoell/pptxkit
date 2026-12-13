@@ -17,10 +17,11 @@ export { pull } from './pull.js';
  * @returns {Promise<{ deck: Deck, assets: Assets, report: Loss[] }>}
  */
 export async function importPptx(file) {
-  const { deck, report, pictures, pptx } = await readPresentation(file);
+  const original = new Uint8Array(file);
+  const { deck, report, pictures, pptx } = await readPresentation(original);
   /** @type {Assets} */
   const assets = {};
   for (const [part, name] of pictures) assets[name] = await pptx.read(part);
-  const origin = { file: 'origin.pptx', sha256: await hashOf(file) };
+  const origin = { file: 'origin.pptx', sha256: await hashOf(original) };
   return { deck: { ...deck, id: crypto.randomUUID(), origin }, assets, report };
 }

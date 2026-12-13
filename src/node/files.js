@@ -135,8 +135,6 @@ function isAlive({ pid, thread, id, boot }) {
   }
 }
 
-const PATIENCE = 10_000;
-
 /**
  * Puts a lock in the place of one whose owner is dead. A second lock, named
  * after the dead one, lets one process at a time try, so that nobody can ever
@@ -145,12 +143,12 @@ const PATIENCE = 10_000;
  * @param {string} path
  * @param {string} id
  * @param {string} found what the dead lock says
- * @param {number} start
+ * @param {number} patience
  * @returns {Promise<boolean>} false if somebody else was faster
  */
-async function replaceDead(path, id, found, start) {
+async function replaceDead(path, id, found, patience) {
   const claim = `${path}.${ownerIn(found)?.id ?? 'empty'}.dead`;
-  await take(claim, id, start);
+  await take(claim, id, patience);
   try {
     if ((await readText(path)) !== found) return false;
     await rename(await writeCard(path, id), path);
@@ -192,25 +190,28 @@ async function tryTake(path, id) {
 }
 
 /**
- * Takes a lock, and waits while somebody alive has it.
+ * Takes a lock, and waits while others have it. It gives up only if one of them
+ * keeps it for too long, not if there are many.
  *
  * @param {string} path
  * @param {string} id
- * @param {number} start
+ * @param {number} patience
  * @returns {Promise<void>}
  */
-async function take(path, id, start) {
+async function take(path, id, patience) {
+  let last = '';
+  let since = 0;
   while (!(await tryTake(path, id))) {
     const found = await readText(path);
     if (found === undefined) continue;
     const owner = ownerIn(found);
     if (!owner || !isAlive(owner)) {
-      if (await replaceDead(path, id, found, start)) return;
-    } else {
-      if (Date.now() - start > PATIENCE)
-        throw new Error(`Process ${owner.pid} keeps ${path} locked`);
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (await replaceDead(path, id, found, patience)) return;
+      continue;
     }
+    if (found !== last) [last, since] = [found, Date.now()];
+    if (Date.now() - since > patience) throw new Error(`Process ${owner.pid} keeps ${path} locked`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
 
@@ -221,14 +222,15 @@ async function take(path, id, start) {
  * @template T
  * @param {string} path
  * @param {() => Promise<T>} work
+ * @param {number} [patience] how many milliseconds one other may keep it
  * @returns {Promise<T>}
  */
-export async function withLock(path, work) {
+export async function withLock(path, work, patience = 10_000) {
   await mkdir(dirname(path), { recursive: true });
   const id = crypto.randomUUID();
   mine.add(id);
   try {
-    await take(path, id, Date.now());
+    await take(path, id, patience);
     try {
       return await work();
     } finally {

@@ -228,6 +228,18 @@ test('the lock of a dead process is taken over, also if its number lives on', as
   }
 });
 
+test('a lock that one living process keeps is given up on, one that goes round is not', async () => {
+  const { withLock } = await import('../../src/node/files.js');
+  const { dir } = await newFolder();
+  const lock = join(dir, '.deck/lock');
+  const hold = (/** @type {number} */ ms, /** @type {number} */ patience) =>
+    withLock(lock, () => new Promise((resolve) => setTimeout(resolve, ms)), patience);
+  const keeper = hold(1500, 0);
+  await assert.rejects(hold(0, 500), /keeps .*lock locked/);
+  await keeper;
+  await Promise.all(Array.from({ length: 30 }, () => hold(50, 500)));
+});
+
 test('many processes that meet a dead lock take turns', { timeout: 60_000 }, async () => {
   const { dir } = await newFolder();
   leaveLock(dir, { pid: 2 ** 22 + 1, boot: 0 });

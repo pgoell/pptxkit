@@ -11,7 +11,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.js",
-    "./pptx": "./src/package/index.js"
+    "./pptx": "./src/package/index.js",
+    "./node": "./src/node/index.js"
   },
   "files": [
     "src"
@@ -20,7 +21,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test \"test/**/*.test.js\""
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",

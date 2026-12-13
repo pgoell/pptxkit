@@ -7,9 +7,11 @@ Read, draw, edit and write slide decks in JavaScript, with native PowerPoint in 
 [The design](https://github.com/pgoell/decks/blob/master/docs/engine-design.md) holds the data model, the API and the order of work. Read it before you add a module.
 
 - `src/`: plain JavaScript with JSDoc types, entry point `src/index.js`. No build step: npm and the git URL ship `src/` as it is.
+- `src/deck/`: the deck, and the one way to change it: `apply`. `diff`, `undo` and the rules for conflicts and locks live here.
+- `src/node/`: a deck as a folder, public as `pptxkit/node`. `.deck/` holds the truth, a snapshot and a log. `deck.json` and `slides/` are copies that people and agents may edit.
 - `src/package/`: a `.pptx` as its parts, types and links, public as `pptxkit/pptx`. It copies untouched parts through as they are, and it knows nothing about slides.
 - `test/`: `node --test`
-- `src/node/` and `src/chromium/`, once they exist, are the only folders that may import Node's built-ins. All other code also runs in a browser; `biome.json` enforces it.
+- `src/node/`, and `src/chromium/` once it exists, are the only folders that may import Node's built-ins. All other code also runs in a browser; `biome.json` enforces it.
 
 ## Commands
 

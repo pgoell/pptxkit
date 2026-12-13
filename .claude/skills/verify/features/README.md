@@ -16,3 +16,4 @@ One paragraph on what the user sees, then four sections: `Sub-features`, `How to
 
 - [Install and import](install.md): the package installs from a tarball and from git, and loads in Node and in a browser.
 - [Open and save a .pptx](round-trip.md): the parts of a file can be read, changed and saved, and the rest keeps its bytes.
+- [Change a deck together](deck.md): two writers on one deck, in memory or as a folder of files, with refusals and undo.

@@ -17,8 +17,8 @@ run = [
 [tasks.test]
 description = "Run tests on every supported Node"
 run = [
-  "mise x node@22 -- node --test",
-  "mise x node@24 -- node --test",
+  "mise x node@22 -- npm test",
+  "mise x node@24 -- npm test",
 ]
 
 [tasks.verify]

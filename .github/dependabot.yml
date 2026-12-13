@@ -10,6 +10,10 @@ updates:
       prefix: build
     labels:
       - dependencies
+    # The types follow the oldest Node that package.json supports.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

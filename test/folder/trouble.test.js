@@ -234,7 +234,12 @@ test('a lock that one living process keeps is given up on, one that goes round i
   const lock = join(dir, '.deck/lock');
   const hold = (/** @type {number} */ ms, /** @type {number} */ patience) =>
     withLock(lock, () => new Promise((resolve) => setTimeout(resolve, ms)), patience);
-  const keeper = hold(1500, 0);
+  /** @type {Promise<unknown>} */
+  let keeper = Promise.resolve();
+  await new Promise((taken) => {
+    const work = () => new Promise((resolve) => setTimeout(resolve, 1500, taken(undefined)));
+    keeper = withLock(lock, work);
+  });
   await assert.rejects(hold(0, 500), /keeps .*lock locked/);
   await keeper;
   await Promise.all(Array.from({ length: 30 }, () => hold(50, 500)));

@@ -77,11 +77,6 @@ function attempt(start, ops, unlock, others, banned) {
   /** @type {Op[]} */
   const inverse = [];
   for (const op of ops) {
-    const message = malformed(op);
-    if (message) {
-      refused.set(op, { op, why: 'invalid', message });
-      continue;
-    }
     if (!banned.has(op) && changesNothing(deck, op)) continue;
     const no = banned.get(op) ?? lockOn(start, op, unlock) ?? clashWith(deck, op, others);
     if (no) {
@@ -140,11 +135,18 @@ const brokenMoves = (moves, refused) =>
  * Does what it can of a list of operations. A move lands whole or not at all.
  *
  * @param {Deck} deck
- * @param {Op[]} ops
+ * @param {Op[]} all
  * @param {Iterable<string>} unlock
  * @param {Entry[]} others what may not be written over
  */
-function land(deck, ops, unlock, others) {
+function land(deck, all, unlock, others) {
+  /** @type {Refusal[]} */
+  const wrong = [];
+  const ops = all.filter((op) => {
+    const message = malformed(op);
+    if (message) wrong.push({ op, why: 'invalid', message });
+    return !message;
+  });
   const allowed = new Set(unlock);
   const moves = movesIn(deck, ops);
   /** @type {Map<Op, Refusal>} */
@@ -152,7 +154,8 @@ function land(deck, ops, unlock, others) {
   for (;;) {
     const result = attempt(deck, ops, allowed, others, banned);
     const next = new Map([...brokenMoves(moves, result.refused), ...banned]);
-    if (next.size === banned.size) return { ...result, refused: [...result.refused.values()] };
+    if (next.size === banned.size)
+      return { ...result, refused: [...wrong, ...result.refused.values()] };
     banned = next;
   }
 }

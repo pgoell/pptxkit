@@ -90,8 +90,9 @@ test('a version that the deck never had is reported, now and later', async () =>
     }
     const { blocks } = /** @type {any} */ ((await host.read()).slides.s1);
     assert.deepEqual([blocks.b1.content.paras, blocks.b3.order], [['Ann 1'], 'c']);
+    const offered = /use ("[^"]+")/.exec((await host.sync()).problems[0]?.message ?? '')?.[1];
     edit(dir, 'slides/s1.json', (slide) => {
-      slide.version = json(dir, 'deck.json').version;
+      slide.version = JSON.parse(offered ?? '');
     });
     assert.deepEqual((await host.sync()).problems, []);
     assert.equal((await host.read()).slides.s1?.blocks.b3?.order, 'q');

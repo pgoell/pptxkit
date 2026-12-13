@@ -105,7 +105,7 @@ export async function readCopies(dir, store) {
     const version = store.versionOf(label) ?? (isNew ? store.deck.version : undefined);
     if (version !== undefined) return version;
     throw new Error(
-      `${label === undefined ? 'It has no version' : `This deck never had version ${JSON.stringify(label)}`}. Put back the version that ${file} had when you read it. To take your edit as it is, over all later ones, use the version in ${MAIN}.`,
+      `${label === undefined ? 'It has no version' : `This deck never had version ${JSON.stringify(label)}`}. Put back the version that ${file} had when you read it. To take your edit as it is, over all later ones, use ${JSON.stringify(store.label(store.deck.version))}.`,
     );
   }
 

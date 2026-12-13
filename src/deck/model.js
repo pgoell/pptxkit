@@ -28,6 +28,9 @@ const CHILDREN = {
 /** The fields of a deck that only its host sets. */
 export const HOST_FIELDS = ['schema', 'id', 'version'];
 
+/** @param {string} name */
+export const isKind = (name) => Object.hasOwn(CHILDREN, name);
+
 /** @param {Kind} kind */
 export const childrenOf = (kind) => CHILDREN[kind];
 

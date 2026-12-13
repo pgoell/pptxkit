@@ -2,6 +2,7 @@ import {
   at,
   childrenOf,
   HOST_FIELDS,
+  isKind,
   isObject,
   kindAt,
   locate,
@@ -51,7 +52,8 @@ const TEXTS = { set: ['id', 'path'], add: ['parent', 'in', 'id'], del: ['id'] };
  */
 export function malformed(op) {
   const texts = Object.hasOwn(TEXTS, op.t) ? TEXTS[/** @type {Op['t']} */ (op.t)] : undefined;
-  return texts?.every((name) => typeof op[name] === 'string') ? undefined : NOT_AN_OPERATION;
+  const isWhole = texts?.every((name) => typeof op[name] === 'string');
+  return isWhole && (op.t !== 'add' || isKind(op.in)) ? undefined : NOT_AN_OPERATION;
 }
 
 /** An operation that cannot be done on this deck. */

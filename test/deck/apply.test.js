@@ -287,6 +287,8 @@ test('an operation of a wrong shape is refused, and the rest lands, whoever chan
     { t: 'set', path: 'order', value: 'x' },
     { t: 'del' },
     { t: 'add', id: 'b9', node: {} },
+    { t: 'add', parent: 's1', in: 'constructor', id: 'b9', node: {} },
+    { t: 'add', parent: 's1', in: 'blocks', id: 'b9' },
     { t: 'constructor', id: 'b1' },
     { id: 'b1' },
   ];

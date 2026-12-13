@@ -1,6 +1,6 @@
 import { diff } from './diff.js';
 import { nodesIn } from './model.js';
-import { changedBy, changesNothing, collide, perform, Refused } from './operations.js';
+import { changedBy, changesNothing, collide, malformed, perform, Refused } from './operations.js';
 
 export { NewerFormat, parseDeck, same } from './model.js';
 export { diff };
@@ -77,6 +77,11 @@ function attempt(start, ops, unlock, others, banned) {
   /** @type {Op[]} */
   const inverse = [];
   for (const op of ops) {
+    const message = malformed(op);
+    if (message) {
+      refused.set(op, { op, why: 'invalid', message });
+      continue;
+    }
     if (!banned.has(op) && changesNothing(deck, op)) continue;
     const no = banned.get(op) ?? lockOn(start, op, unlock) ?? clashWith(deck, op, others);
     if (no) {

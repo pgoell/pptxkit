@@ -279,6 +279,25 @@ test('diff then apply keeps names that are odd', () => {
   assert.equal(JSON.stringify(deck.slides), JSON.stringify(edited.slides));
 });
 
+test('an operation of a wrong shape is refused, and the rest lands, whoever changed the block', () => {
+  /** @type {any[]} */
+  const wrong = [
+    { t: 'set', id: 'b1', value: 1 },
+    { t: 'set', id: 'b1', path: 7, value: 1 },
+    { t: 'set', path: 'order', value: 'x' },
+    { t: 'del' },
+    { t: 'add', id: 'b9', node: {} },
+    { t: 'constructor', id: 'b1' },
+    { id: 'b1' },
+  ];
+  for (const op of wrong) {
+    const s = new Session(kit);
+    s.apply(txOf('ann', 0, [set('b1', 'box', box)]));
+    const tx = txOf('agent', 0, [op, set('b3', 'order', 'q')], { onStale: 'skip' });
+    assert.deepEqual([s.apply(tx), blocks(s).b3?.order], [['invalid'], 'q'], JSON.stringify(op));
+  }
+});
+
 test('two spellings of one path are one property', () => {
   const s = new Session(kit);
   s.apply(txOf('ann', 0, [set('b1', 'meta/a~02b', 1)]));

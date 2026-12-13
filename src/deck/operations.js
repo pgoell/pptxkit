@@ -35,6 +35,25 @@ export const joinPath = (path) =>
 const splitPath = (path) =>
   path.split('/').map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'));
 
+/** @param {string} path one of several ways to write it */
+const normal = (path) => joinPath(splitPath(path));
+
+const NOT_AN_OPERATION = 'Not an operation: it lacks a field, or has one of the wrong type';
+
+/** @type {Record<Op['t'], string[]>} */
+const TEXTS = { set: ['id', 'path'], add: ['parent', 'in', 'id'], del: ['id'] };
+
+/**
+ * Says what is wrong with an operation that comes from outside, whatever the deck.
+ *
+ * @param {Fields} op
+ * @returns {string | undefined}
+ */
+export function malformed(op) {
+  const texts = Object.hasOwn(TEXTS, op.t) ? TEXTS[/** @type {Op['t']} */ (op.t)] : undefined;
+  return texts?.every((name) => typeof op[name] === 'string') ? undefined : NOT_AN_OPERATION;
+}
+
 /** An operation that cannot be done on this deck. */
 export class Refused extends Error {
   /**
@@ -65,7 +84,7 @@ function mustLocate(deck, id) {
 function set(deck, { id, path, value }) {
   const place = mustLocate(deck, id);
   const kind = kindAt(place);
-  if (typeof path !== 'string') throw new Refused('invalid', 'A set needs a path');
+
   const keys = splitPath(path);
   const first = keys[0] ?? '';
   if (keys.includes('__proto__')) throw new Refused('invalid', `Not a property: ${path}`);
@@ -137,7 +156,7 @@ export function perform(deck, op) {
   if (op.t === 'set') return set(deck, op);
   if (op.t === 'add') return add(deck, op);
   if (op.t === 'del') return del(deck, op);
-  throw new Refused('invalid', `Not an operation: ${JSON.stringify(op)}`);
+  throw new Refused('invalid', NOT_AN_OPERATION);
 }
 
 /**
@@ -162,9 +181,7 @@ export function changedBy(deck, op) {
 export function changesNothing(deck, op) {
   const place = op.t === 'set' ? locate(deck, op.id) : undefined;
   return (
-    place !== undefined &&
-    op.t === 'set' &&
-    same(at(at(deck, place), splitPath(String(op.path))), op.value)
+    place !== undefined && op.t === 'set' && same(at(at(deck, place), splitPath(op.path)), op.value)
   );
 }
 
@@ -183,6 +200,6 @@ export function collide(op, ids, other) {
   }
   if (!ids.has(other.id)) return false;
   if (op.t === 'del' || other.t === 'del') return true;
-  const [mine, theirs] = [op.path, other.path].map((path) => `${joinPath(splitPath(path))}/`);
-  return mine?.startsWith(theirs ?? '') || theirs?.startsWith(mine ?? '') || false;
+  const [mine, theirs] = [`${normal(op.path)}/`, `${normal(other.path)}/`];
+  return mine.startsWith(theirs) || theirs.startsWith(mine);
 }

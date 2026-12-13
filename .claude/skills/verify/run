@@ -3,7 +3,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
-import { deck } from '../../../test/deck.js';
+import { sample } from '../../../test/deck/sample.js';
+import { deck } from '../../../test/pptx.js';
 
 const root = resolve(import.meta.dirname, '../../..');
 const out = join(root, 'verify-out');
@@ -111,6 +112,21 @@ console.log(await roundTrip(kit, readFileSync('deck.pptx')));`;
   const pageTrip = `const { roundTrip } = await import('/round-trip.js');
 return roundTrip(await import('pptxkit/pptx'), new Uint8Array(await (await fetch('/deck.pptx')).arrayBuffer()));`;
   await attempt('round trip, Chromium', () => inChromium(packed, pageTrip), oneSlide);
+
+  writeFileSync(join(packed, 'sample.json'), JSON.stringify(sample()));
+  for (const name of ['two-writers.js', 'folder.js']) copyFileSync(join(import.meta.dirname, name), join(packed, name));
+  const merged = 'Agent at 500, refused box; after undo Title at 500';
+  const nodeWriters = `import { readFileSync } from 'node:fs'; import * as kit from 'pptxkit'; import { twoWriters } from './two-writers.js';
+console.log(twoWriters(kit, JSON.parse(readFileSync('sample.json', 'utf8'))));`;
+  for (const node of ['22', '24']) {
+    await attempt(`two writers, Node ${node}`, () => run('mise', ['x', `node@${node}`, '--', 'node', '--input-type=module', '-e', nodeWriters], packed), merged);
+  }
+  const pageWriters = `const { twoWriters } = await import('/two-writers.js');
+return twoWriters(await import('pptxkit'), await (await fetch('/sample.json')).json());`;
+  await attempt('two writers, Chromium', () => inChromium(packed, pageWriters), merged);
+  for (const node of ['22', '24']) {
+    await attempt(`folder, Node ${node}`, () => run('mise', ['x', `node@${node}`, '--', 'node', 'folder.js', `folder-${node}`, 'sample.json'], packed), 'Agent at 500, 0 refused; file has version 2, Agent at 500');
+  }
 }
 
 await attempt('git install of HEAD, Node 24', () => {

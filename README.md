@@ -4,7 +4,7 @@ Read, draw, edit and write slide decks in JavaScript, with native PowerPoint in 
 
 A person and an agent change the same deck. A deck is a folder of JSON files. An imported `.pptx` stays beside them, and the export patches it, so what pptxkit does not understand goes back out as it came in. [The design](https://github.com/pgoell/decks/blob/master/docs/engine-design.md) says why, and lists the order of work.
 
-Work in progress. What works so far is opening a `.pptx` as its parts and saving it, with every part you did not change kept as it was:
+Work in progress. Opening a `.pptx` as its parts and saving it works, and every part you did not change stays as it was:
 
 ```js
 import { openPackage } from 'pptxkit/pptx';
@@ -13,6 +13,23 @@ const pptx = await openPackage(bytes);
 const slide = 'ppt/slides/slide1.xml';
 pptx.write(slide, (await pptx.text(slide)).replace('Draft', 'Final'));
 const saved = await pptx.save();
+```
+
+A deck can be changed by several writers at once. As a folder, it is JSON that an agent edits like any other file:
+
+```js
+import { openDeck } from 'pptxkit/node';
+
+const deck = await openDeck('my-talk');
+const { version } = await deck.read();
+await deck.apply({
+  id: crypto.randomUUID(),
+  actor: 'ann',
+  base: version,
+  onStale: 'refuse',
+  ops: [{ t: 'set', id: 'title', path: 'box', value: { x: 96, y: 80, w: 800, h: 120 } }],
+});
+const { refused } = await deck.sync(); // takes in what was edited in the files
 ```
 
 ## Install

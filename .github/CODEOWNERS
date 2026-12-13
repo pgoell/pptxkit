@@ -2,6 +2,7 @@
 /scripts/ @pgoell
 /mise.toml @pgoell
 /REVIEW.md @pgoell
+/.coderabbit.yaml @pgoell
 
 /.claude/ @pgoell
 /.config/ @pgoell

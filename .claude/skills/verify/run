@@ -67,6 +67,7 @@ try { show((await import('pptxkit')).version); } catch (error) { show(String(err
   }
 }
 
+const head = JSON.parse(run('git', ['show', 'HEAD:package.json'], root)).version;
 rmSync(work, { recursive: true, force: true });
 rmSync(join(out, 'report.txt'), { force: true });
 mkdirSync(work, { recursive: true });
@@ -85,7 +86,6 @@ if (packed) {
   await attempt('packed install, Chromium', () => inChromium(packed), version);
 }
 
-const head = JSON.parse(run('git', ['show', 'HEAD:package.json'], root)).version;
 await attempt('git install of HEAD, Node 24', () => {
   const dir = project('git', `git+file://${root}`);
   return run('mise', ['x', 'node@24', '--', 'node', ...print], dir);

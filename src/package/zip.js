@@ -50,6 +50,29 @@ function findEnd(view) {
   );
 }
 
+/** @param {Uint8Array} bytes */
+function decodeName(bytes) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
+/**
+ * Part names are equal without regard to case, and a link may write one with
+ * percent signs where the zip has the character itself.
+ *
+ * @param {string} name
+ */
+export function nameKey(name) {
+  try {
+    return decodeURIComponent(name).toLowerCase();
+  } catch {
+    return name.toLowerCase();
+  }
+}
+
 /** @param {string} name */
 function checkName(name) {
   const parts = name.replace(/\/$/, '').split('/');
@@ -69,7 +92,7 @@ function readEntry(file, view, at, end) {
     throw new Error('Broken zip directory');
   const nameEnd = at + 46 + view.getUint16(at + 28, true);
   const rawName = file.slice(at + 46, nameEnd);
-  const name = new TextDecoder().decode(rawName);
+  const name = decodeName(rawName);
   checkName(name);
 
   const flags = view.getUint16(at + 8, true);
@@ -83,7 +106,12 @@ function readEntry(file, view, at, end) {
     ? local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true)
     : end;
   const stop = start + view.getUint32(at + 20, true);
-  if (!found || stop > end) throw new Error(`Broken zip entry ${JSON.stringify(name)}`);
+  const localName = file.subarray(
+    local + 30,
+    local + 30 + (found ? view.getUint16(local + 26, true) : 0),
+  );
+  if (!found || stop > end || String(localName) !== String(rawName))
+    throw new Error(`Broken zip entry ${JSON.stringify(name)}`);
 
   /** @type {Entry} */
   const entry = {
@@ -121,11 +149,14 @@ export function readZip(file, maxUnpacked) {
   const entries = new Map();
   const seen = new Set();
   let unpacked = 0;
+  let packed = 0;
   for (let i = 0; i < count; i++) {
     const { name, entry, next } = readEntry(file, view, at, end);
-    if (seen.has(name.toLowerCase()))
+    if (seen.has(nameKey(name)))
       throw new Error(`Two zip entries are named ${JSON.stringify(name)}`);
-    seen.add(name.toLowerCase());
+    seen.add(nameKey(name));
+    packed += entry.packed.length;
+    if (packed > end) throw new Error('Broken zip: its entries share their data');
     unpacked += entry.size;
     if (unpacked > maxUnpacked)
       throw new Error(`The file unpacks to more than ${maxUnpacked} bytes`);

@@ -1,5 +1,5 @@
-import { append, cut, tagsOf } from './xml.js';
-import { pack, readZip, unpack, writeZip } from './zip.js';
+import { append, cut, firstTag, tagsOf } from './xml.js';
+import { nameKey, pack, readZip, unpack, writeZip } from './zip.js';
 
 /**
  * @typedef {object} Link
@@ -12,7 +12,9 @@ import { pack, readZip, unpack, writeZip } from './zip.js';
 
 const TYPES = '[Content_Types].xml';
 const RELATIONSHIPS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const LINKS_TYPE = 'application/vnd.openxmlformats-package.relationships+xml';
 const GIBIBYTE = 2 ** 30;
+const MAX_INDEXES = 2 ** 24;
 
 /** @param {Uint8Array} bytes */
 const decodeText = (bytes) =>
@@ -26,7 +28,9 @@ const linksName = (name) => `${folderOf(name)}_rels/${name.slice(folderOf(name).
 
 /** @param {string} name */
 const isPart = (name) =>
-  name !== TYPES && !name.endsWith('/') && !/(^|\/)_rels\/[^/]*\.rels$/i.test(name);
+  nameKey(name) !== nameKey(TYPES) &&
+  !name.endsWith('/') &&
+  !/(^|\/)_rels\/[^/]*\.rels$/i.test(name);
 
 /**
  * @param {string} from
@@ -34,6 +38,7 @@ const isPart = (name) =>
  */
 function resolve(from, target) {
   const path = target.replace(/[?#].*$/, '');
+  if (!path) return from;
   const full = path.startsWith('/') ? path.slice(1) : folderOf(from) + path;
   /** @type {string[]} */
   const out = [];
@@ -57,6 +62,14 @@ function relative(from, to) {
 }
 
 /**
+ * A name as the indexes write it: an address, so without spaces or letters
+ * outside ASCII.
+ *
+ * @param {string} name
+ */
+const asAddress = (name) => name.replace(/[^\x21-\x7e]+/g, encodeURIComponent);
+
+/**
  * Opens a `.pptx`, or any file of that family, as its parts. A part that nobody
  * changes is saved with the bytes it came with.
  *
@@ -67,21 +80,39 @@ function relative(from, to) {
  * @param {{ maxUnpacked?: number }} [options] `maxUnpacked` is 1 GiB if left out
  */
 export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
-  const entries = readZip(file, maxUnpacked);
+  const original = new Uint8Array(file);
+  const entries = readZip(original, maxUnpacked);
   /** @type {Map<string, Uint8Array>} */
   const changed = new Map();
   let touched = false;
   /** @type {Map<string, string>} */
   const names = new Map();
-  for (const name of entries.keys()) names.set(name.toLowerCase(), name);
+  for (const name of entries.keys()) names.set(nameKey(name), name);
 
   /** @param {string} name */
-  const find = (name) => names.get(name.toLowerCase());
+  const find = (name) => names.get(nameKey(name));
 
   /** @param {string} name */
+  function findPart(name) {
+    const found = find(name);
+    return found && isPart(found) ? found : undefined;
+  }
+
+  /** @param {string} name */
+  function mustHave(name) {
+    const found = findPart(name);
+    if (!found) throw new Error(`No part ${JSON.stringify(name)}`);
+    return found;
+  }
+
+  /**
+   * @param {string} name the name of an entry
+   * @returns {Promise<Uint8Array>}
+   */
   async function read(name) {
-    const entry = entries.get(name);
-    return changed.get(name)?.slice() ?? (entry && unpack(name, entry));
+    const content = changed.get(name);
+    if (content) return content.slice();
+    return unpack(name, /** @type {import('./zip.js').Entry} */ (entries.get(name)));
   }
 
   /**
@@ -90,64 +121,99 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
    */
   function put(name, content) {
     touched = true;
-    names.set(name.toLowerCase(), name);
+    names.set(nameKey(name), name);
     changed.set(
       name,
-      typeof content === 'string' ? new TextEncoder().encode(content) : content.slice(),
+      typeof content === 'string' ? new TextEncoder().encode(content) : new Uint8Array(content),
     );
-  }
-
-  /** @param {string} name */
-  function drop(name) {
-    touched = true;
-    names.delete(name.toLowerCase());
-    entries.delete(name);
-    changed.delete(name);
   }
 
   /** @type {Map<string, string>} */
   const indexes = new Map();
-  for (const name of entries.keys()) {
+  let indexSize = 0;
+  for (const [name, { size }] of entries) {
     if (isPart(name) || name.endsWith('/')) continue;
+    indexSize += size;
+    if (indexSize > MAX_INDEXES)
+      throw new Error(`The lists of links and types pass ${MAX_INDEXES} bytes`);
     try {
-      const text = decodeText(/** @type {Uint8Array} */ (await read(name)));
-      tagsOf(text);
-      indexes.set(name.toLowerCase(), text);
+      const text = decodeText(await read(name));
+      firstTag(text, () => false);
+      indexes.set(nameKey(name), text);
     } catch (cause) {
       throw new Error(`Cannot read ${JSON.stringify(name)}`, { cause });
     }
   }
-  if (!indexes.has(TYPES.toLowerCase())) throw new Error(`Not a .pptx: it has no ${TYPES}`);
+  if (!indexes.has(nameKey(TYPES))) throw new Error(`Not a .pptx: it has no ${TYPES}`);
 
   /** @param {string} name */
-  const index = (name) => indexes.get(name.toLowerCase()) ?? '';
+  const index = (name) => indexes.get(nameKey(name)) ?? '';
 
   /**
    * @param {string} name
    * @param {string} text
    */
   function setIndex(name, text) {
-    indexes.set(name.toLowerCase(), text);
+    indexes.set(nameKey(name), text);
     put(find(name) ?? name, text);
   }
 
   /** @param {string} name */
-  function mustHave(name) {
-    const found = isPart(name) ? find(name) : undefined;
-    if (!found) throw new Error(`No part ${JSON.stringify(name)}`);
-    return found;
-  }
-
-  /** @param {string} name */
-  const typeTags = (name) =>
-    tagsOf(index(TYPES)).filter(
+  const ownType = (name) =>
+    firstTag(
+      index(TYPES),
       ({ local, attributes }) =>
-        local === 'Override' && attributes.PartName?.toLowerCase() === `/${name}`.toLowerCase(),
+        local === 'Override' && nameKey(attributes.PartName ?? '') === nameKey(`/${name}`),
     );
 
   /** @param {string} name */
+  function typeOf(name) {
+    const extension = /\.([^./]*)$/.exec(name)?.[1]?.toLowerCase();
+    const tag =
+      ownType(name) ??
+      firstTag(
+        index(TYPES),
+        ({ local, attributes }) =>
+          local === 'Default' && attributes.Extension?.toLowerCase() === extension,
+      );
+    return tag?.attributes.ContentType;
+  }
+
+  /**
+   * @param {string} name
+   * @param {string} contentType
+   */
+  const setType = (name, contentType) =>
+    setIndex(
+      TYPES,
+      append(index(TYPES), 'Override', {
+        PartName: `/${asAddress(name)}`,
+        ContentType: contentType,
+      }),
+    );
+
+  /**
+   * Forgets a part, its links, and the content types of both.
+   *
+   * @param {string} name
+   */
+  function forget(name) {
+    for (const each of [name, linksName(name)]) {
+      for (let tag = ownType(each); tag; tag = ownType(each))
+        setIndex(TYPES, cut(index(TYPES), tag));
+      const found = find(each);
+      indexes.delete(nameKey(each));
+      if (!found) continue;
+      touched = true;
+      names.delete(nameKey(each));
+      entries.delete(found);
+      changed.delete(found);
+    }
+  }
+
+  /** @param {string} name */
   const linkTags = (name) =>
-    tagsOf(index(linksName(name))).filter(
+    [...tagsOf(index(linksName(name)))].filter(
       (tag) => tag.local === 'Relationship' && tag.kind !== 'close',
     );
 
@@ -155,11 +221,8 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
     /** The names of all parts, such as `ppt/slides/slide1.xml`, in the order of the file. */
     parts: () => [...names.values()].filter(isPart),
 
-    /**
-     * @param {string} name
-     * @returns {Promise<Uint8Array>}
-     */
-    read: async (name) => /** @type {Uint8Array} */ (await read(mustHave(name))),
+    /** @param {string} name */
+    read: async (name) => read(mustHave(name)),
 
     /**
      * The part as text. Written back unchanged it gives the same bytes. Throws if
@@ -167,7 +230,7 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
      *
      * @param {string} name
      */
-    text: async (name) => decodeText(/** @type {Uint8Array} */ (await read(mustHave(name)))),
+    text: async (name) => decodeText(await read(mustHave(name))),
 
     /**
      * Replaces what a part holds.
@@ -187,10 +250,8 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
         throw new Error(`Not a part name: ${JSON.stringify(name)}`);
       }
       if (find(name)) throw new Error(`There already is a part ${JSON.stringify(name)}`);
-      setIndex(
-        TYPES,
-        append(index(TYPES), 'Override', { PartName: `/${name}`, ContentType: contentType }),
-      );
+      forget(name);
+      setType(name, contentType);
       put(name, content);
     },
 
@@ -200,31 +261,13 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
      *
      * @param {string} name
      */
-    remove(name) {
-      const found = mustHave(name);
-      for (let [tag] = typeTags(found); tag; [tag] = typeTags(found)) {
-        setIndex(TYPES, cut(index(TYPES), tag));
-      }
-      const links = find(linksName(found));
-      if (links) drop(links);
-      indexes.delete(linksName(found).toLowerCase());
-      drop(found);
-    },
+    remove: (name) => forget(mustHave(name)),
 
     /**
      * @param {string} name
      * @returns {string | undefined}
      */
-    contentType(name) {
-      const found = mustHave(name);
-      const own = typeTags(found)[0]?.attributes.ContentType;
-      const extension = /\.([^./]*)$/.exec(found)?.[1]?.toLowerCase();
-      const byExtension = tagsOf(index(TYPES)).find(
-        ({ local, attributes }) =>
-          local === 'Default' && attributes.Extension?.toLowerCase() === extension,
-      );
-      return own ?? byExtension?.attributes.ContentType;
-    },
+    contentType: (name) => typeOf(mustHave(name)),
 
     /**
      * What a part links to. `''` stands for the file itself.
@@ -237,7 +280,7 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
       return linkTags(from).map(
         ({ attributes: { Id = '', Type = '', Target = '', TargetMode } }) => {
           const external = TargetMode === 'External';
-          const part = external ? undefined : find(resolve(from, Target) ?? '');
+          const part = external ? undefined : findPart(resolve(from, Target) ?? '');
           return { id: Id, type: Type, target: Target, external, ...(part && { part }) };
         },
       );
@@ -259,12 +302,13 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
       /** @type {Record<string, string>} */
       const target =
         'part' in to
-          ? { Target: relative(from, mustHave(to.part)) }
+          ? { Target: asAddress(relative(from, mustHave(to.part))) }
           : { Target: to.address, TargetMode: 'External' };
       const file = linksName(from);
       const before =
         index(file) ||
         `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="${RELATIONSHIPS}"/>`;
+      if (typeOf(file) !== LINKS_TYPE) setType(file, LINKS_TYPE);
       setIndex(file, append(before, 'Relationship', { Id: id, Type: type, ...target }));
       return id;
     },
@@ -275,15 +319,14 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
      */
     unlink(name, id) {
       const from = name && mustHave(name);
-      const file = linksName(from);
       const tag = linkTags(from).find(({ attributes }) => attributes.Id === id);
       if (!tag) throw new Error(`No link ${JSON.stringify(id)} from ${JSON.stringify(name)}`);
-      setIndex(file, cut(index(file), tag));
+      setIndex(linksName(from), cut(index(linksName(from)), tag));
     },
 
     /** @returns {Promise<Uint8Array>} */
     async save() {
-      if (!touched) return file.slice();
+      if (!touched) return original.slice();
       const out = [...names.values()].map((name) => {
         const content = changed.get(name);
         const entry = entries.get(name);

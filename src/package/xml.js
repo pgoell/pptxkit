@@ -11,19 +11,23 @@
 const TOKEN =
   /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)([^\s<>/=!?:"']+:)?([^\s<>/=!?:"']+)((?:\s+[^\s<>/="']+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y;
 const ATTRIBUTE = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-/** @type {Record<string, string>} */
-const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const ENTITIES = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+]);
 
 /** @param {string} text */
 const decode = (text) =>
   text.replace(/&(?:#x([\da-f]+)|#(\d+)|(\w+));/gi, (whole, hex, decimal, name) => {
-    if (name) return ENTITIES[name] ?? whole;
+    if (name) return ENTITIES.get(name) ?? whole;
     return String.fromCodePoint(hex ? Number.parseInt(hex, 16) : Number(decimal));
   });
 
 /** @param {string} text */
-export const encode = (text) =>
-  text.replace(/[&<>"]/g, (c) => `&${Object.keys(ENTITIES).find((name) => ENTITIES[name] === c)};`);
+export const encode = (text) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /**
  * The tags of an XML text with their place in it, so that a change can splice
@@ -31,17 +35,16 @@ export const encode = (text) =>
  * entities that expand without end or fetch a file.
  *
  * @param {string} xml
- * @returns {Tag[]}
+ * @returns {Generator<Tag, void, undefined>}
  */
-export function tagsOf(xml) {
-  /** @type {Tag[]} */
-  const tags = [];
-  for (let at = xml.indexOf('<'); at >= 0; at = xml.indexOf('<', TOKEN.lastIndex)) {
+export function* tagsOf(xml) {
+  for (let at = xml.indexOf('<'), next = 0; at >= 0; at = xml.indexOf('<', next)) {
     TOKEN.lastIndex = at;
     const match = TOKEN.exec(xml);
     if (!match)
       throw new Error(`XML that cannot be read: ${JSON.stringify(xml.slice(at, at + 40))}`);
     const [{ length }, slash, prefix = '', local, list = '', empty] = match;
+    next = at + length;
     if (!local) continue;
     /** @type {Record<string, string>} */
     const attributes = {};
@@ -49,9 +52,17 @@ export function tagsOf(xml) {
       attributes[name] = decode(double ?? single ?? '');
     }
     const kind = slash ? 'close' : empty ? 'empty' : 'open';
-    tags.push({ kind, prefix, local, attributes, start: at, end: at + length });
+    yield { kind, prefix, local, attributes, start: at, end: next };
   }
-  return tags;
+}
+
+/**
+ * @param {string} xml
+ * @param {(tag: Tag) => boolean} matches
+ */
+export function firstTag(xml, matches) {
+  for (const tag of tagsOf(xml)) if (matches(tag)) return tag;
+  return undefined;
 }
 
 /**
@@ -62,9 +73,14 @@ export function tagsOf(xml) {
  * @param {Record<string, string>} attributes
  */
 export function append(xml, local, attributes) {
-  const tags = tagsOf(xml);
-  const root = tags[0];
-  const last = tags.at(-1);
+  /** @type {Tag | undefined} */
+  let root;
+  /** @type {Tag | undefined} */
+  let last;
+  for (const tag of tagsOf(xml)) {
+    root ??= tag;
+    last = tag;
+  }
   if (!root || !last || last.kind === 'open') throw new Error('XML without a root element');
   const list = Object.entries(attributes).map(([name, value]) => ` ${name}="${encode(value)}"`);
   const element = `<${root.prefix}${local}${list.join('')}/>`;
@@ -80,6 +96,6 @@ export function append(xml, local, attributes) {
  * @param {Tag} tag a tag of `xml` with no element inside
  */
 export function cut(xml, tag) {
-  const last = tag.kind === 'empty' ? tag : tagsOf(xml).find(({ start }) => start > tag.start);
+  const last = tag.kind === 'empty' ? tag : firstTag(xml, ({ start }) => start > tag.start);
   return xml.slice(0, tag.start) + xml.slice((last ?? tag).end);
 }

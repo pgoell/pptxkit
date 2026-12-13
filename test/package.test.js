@@ -253,9 +253,163 @@ with zipfile.ZipFile(Pipe(), 'w', zipfile.ZIP_DEFLATED) as z:
   const file = new Uint8Array(execFileSync('python3', ['-c', script]));
   const pptx = await openPackage(file);
   assert.equal(await pptx.text('a.xml'), 'streamed '.repeat(99));
+  assert.deepEqual(await pptx.save(), file);
   pptx.add('b.xml', 'new', 'application/xml');
   assert.equal(
     strFromU8(/** @type {Uint8Array} */ (unzipSync(await pptx.save())['a.xml'])),
     'streamed '.repeat(99),
+  );
+});
+
+test('a Buffer, as Node reads files, shares no memory with the parts', async () => {
+  const image = 'ppt/media/image1.PNG';
+  const file = Buffer.from(deck());
+  const pptx = await openPackage(file);
+  (await pptx.read(image)).fill(255);
+  const content = Buffer.from('<good/>');
+  pptx.write('ppt/charts/chart1.xml', content);
+  content.fill(0);
+  file.fill(0);
+  const saved = await pptx.save();
+  assert.deepEqual(differences(deck(), saved), ['ppt/charts/chart1.xml']);
+  assert.equal(
+    strFromU8(/** @type {Uint8Array} */ (unzipSync(saved)['ppt/charts/chart1.xml'])),
+    '<good/>',
+  );
+});
+
+test('indexes too big to read are refused, not left to run out of memory', async () => {
+  const file = deckWith({ 'ppt/charts/_rels/chart1.xml.rels': '<a/>'.repeat(5_000_000) });
+  assert.ok(file.length < 100_000);
+  await assert.rejects(openPackage(file), /lists of links and types pass/);
+});
+
+test('entries that share their data are refused', async () => {
+  const file = Buffer.from(
+    zipSync(
+      { ...parts, 'a/outer.bin': new Uint8Array(), 'a/inner.bin': new Uint8Array(90_000) },
+      { level: 0 },
+    ),
+  );
+  await openPackage(file);
+  const directory = file.readUInt32LE(file.length - 6);
+  const data = file.indexOf('a/outer.bin') + 'a/outer.bin'.length;
+  const outer = file.lastIndexOf('a/outer.bin') - 46;
+  file.writeUInt32LE(directory - data, outer + 20);
+  await assert.rejects(openPackage(file), /share their data/);
+});
+
+test('a name that differs between the entry and the directory is refused', async () => {
+  const file = Buffer.from(deckWith({ 'ppt/media/image9.PNG': 'x' }));
+  file.write('../media/image9.PNG', file.indexOf('ppt/media/image9.PNG'));
+  await assert.rejects(openPackage(file), /Broken zip entry/);
+});
+
+test('links files typed one by one stay typed one by one', async () => {
+  const links = 'application/vnd.openxmlformats-package.relationships+xml';
+  const types = strFromU8(parts['[Content_Types].xml'])
+    .replace(`<Default Extension="rels" ContentType="${links}"/>`, '')
+    .replace(
+      '</Types>',
+      `<Override PartName="/ppt/slides/_rels/slide1.xml.rels" ContentType="${links}"/></Types>`,
+    );
+  const pptx = await openPackage(deckWith({ '[Content_Types].xml': types }));
+  pptx.remove(slide);
+  pptx.link('ppt/charts/chart1.xml', `${office}/image`, { part: 'ppt/media/image1.PNG' });
+  const saved = strFromU8(
+    /** @type {Uint8Array} */ (unzipSync(await pptx.save())['[Content_Types].xml']),
+  );
+  assert.ok(!saved.includes('slide1.xml.rels'));
+  assert.ok(
+    saved.includes(
+      `<Override PartName="/ppt/charts/_rels/chart1.xml.rels" ContentType="${links}"/>`,
+    ),
+  );
+});
+
+test('a new part takes nothing from a part that is gone', async () => {
+  const types = strFromU8(parts['[Content_Types].xml']).replace(
+    '</Types>',
+    '<Override PartName="/ppt/slides/slide2.xml" ContentType="old/type"/></Types>',
+  );
+  const pptx = await openPackage(
+    deckWith({
+      '[Content_Types].xml': types,
+      'ppt/slides/_rels/slide2.xml.rels':
+        '<Relationships><Relationship Id="rId1" Type="t" Target="gone.xml"/></Relationships>',
+    }),
+  );
+  pptx.add('ppt/slides/slide2.xml', '<x/>', 'new/type');
+  const again = await openPackage(await pptx.save());
+  assert.equal(again.contentType('ppt/slides/slide2.xml'), 'new/type');
+  assert.deepEqual(again.links('ppt/slides/slide2.xml'), []);
+});
+
+test('a name with spaces or accents is found by its address', async () => {
+  const sheet = 'ppt/embeddings/Ma Feuille \u00e9.xlsx';
+  const address = 'Ma%20Feuille%20%C3%A9.xlsx';
+  const pptx = await openPackage(
+    deckWith({
+      [sheet]: 'x',
+      'ppt/charts/_rels/chart1.xml.rels': `<Relationships><Relationship Id="rId1" Type="t" Target="../embeddings/${address}"/></Relationships>`,
+      '[Content_Types].xml': strFromU8(parts['[Content_Types].xml']).replace(
+        '</Types>',
+        `<Override PartName="/ppt/embeddings/${address}" ContentType="sheet"/></Types>`,
+      ),
+    }),
+  );
+  assert.equal(pptx.links('ppt/charts/chart1.xml')[0]?.part, sheet);
+  assert.equal(pptx.contentType(sheet), 'sheet');
+  pptx.remove(sheet);
+  pptx.add(sheet, 'new', 'sheet');
+  pptx.link(slide, 't', { part: sheet });
+  const saved = unzipSync(await pptx.save());
+  const text = (/** @type {string} */ name) => strFromU8(/** @type {Uint8Array} */ (saved[name]));
+  assert.equal(text('[Content_Types].xml').split(address).length, 2);
+  assert.ok(text('ppt/slides/_rels/slide1.xml.rels').includes(`Target="../embeddings/${address}"`));
+});
+
+test('names in an old encoding stay apart and stay as they are', async () => {
+  const name = 'ppt/media/a_b_c.png';
+  const twin = 'ppt/media/a_d_c.png';
+  const file = Buffer.from(deckWith({ [name]: '1', [twin]: '2' }));
+  for (const [each, byte] of /** @type {const} */ ([
+    [name, 0x82],
+    [twin, 0x8a],
+  ])) {
+    for (let at = file.indexOf(each); at >= 0; at = file.indexOf(each, at + 1))
+      file[at + 12] = byte;
+  }
+  const pptx = await openPackage(file);
+  assert.equal(pptx.parts().length, 7);
+  pptx.write(slide, 'x');
+  assert.deepEqual(differences(file, await pptx.save()), [slide]);
+});
+
+test('only a part is the target of a link, and only a part can be written', async () => {
+  const links = ['#here', '/[Content_Types].xml', '../slides/', '/ppt/slides/_rels/slide1.xml.rels']
+    .map((target, i) => `<Relationship Id="rId${i}" Type="t" Target="${target}"/>`)
+    .join('');
+  const pptx = await openPackage(
+    deckWith({
+      'ppt/slides/': '',
+      'ppt/charts/_rels/chart1.xml.rels': `<Relationships>${links}</Relationships>`,
+    }),
+  );
+  assert.deepEqual(
+    pptx.links('ppt/charts/chart1.xml').map(({ part }) => part),
+    ['ppt/charts/chart1.xml', undefined, undefined, undefined],
+  );
+  assert.throws(() => pptx.write('[content_types].xml', ''), /No part/);
+});
+
+test('an entity that nobody declared is left as it is', async () => {
+  const file = deckWith({
+    'ppt/charts/_rels/chart1.xml.rels':
+      '<Relationships><Relationship Id="rId1" Type="t" Target="a&constructor;&#x26;&foo;" TargetMode="External"/></Relationships>',
+  });
+  assert.equal(
+    (await openPackage(file)).links('ppt/charts/chart1.xml')[0]?.target,
+    'a&constructor;&&foo;',
   );
 });

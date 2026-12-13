@@ -1,6 +1,7 @@
 import {
   at,
   childrenOf,
+  HOST_FIELDS,
   isObject,
   kindAt,
   locate,
@@ -21,8 +22,6 @@ import {
  * @typedef {{ t: 'del', id: string }} DelOp
  * @typedef {(SetOp | AddOp | DelOp) & { base?: number }} Op `base`: what the writer saw, if later than the transaction's base
  */
-
-const HOST_FIELDS = ['schema', 'id', 'version'];
 
 /**
  * A path as text: `content/paras`. A `/` in a name is written `~1`, and a `~` is `~0`.
@@ -66,9 +65,10 @@ function mustLocate(deck, id) {
 function set(deck, { id, path, value }) {
   const place = mustLocate(deck, id);
   const kind = kindAt(place);
-  const keys = splitPath(String(path));
+  if (typeof path !== 'string') throw new Refused('invalid', 'A set needs a path');
+  const keys = splitPath(path);
   const first = keys[0] ?? '';
-  if (keys.includes('__proto__') || !first) throw new Refused('invalid', `Not a property: ${path}`);
+  if (keys.includes('__proto__')) throw new Refused('invalid', `Not a property: ${path}`);
   if (childrenOf(kind).some((child) => child === first)) {
     throw new Refused(
       'invalid',
@@ -183,5 +183,6 @@ export function collide(op, ids, other) {
   }
   if (!ids.has(other.id)) return false;
   if (op.t === 'del' || other.t === 'del') return true;
-  return `${op.path}/`.startsWith(`${other.path}/`) || `${other.path}/`.startsWith(`${op.path}/`);
+  const [mine, theirs] = [op.path, other.path].map((path) => `${joinPath(splitPath(path))}/`);
+  return mine?.startsWith(theirs ?? '') || theirs?.startsWith(mine ?? '') || false;
 }

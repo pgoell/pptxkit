@@ -96,7 +96,7 @@ function hostOf(dir, store) {
  */
 export async function openDeck(dir) {
   const store = new Store(dir);
-  if (!(await store.exists()) && !(await hasMain(dir))) throw new Error(`No deck in ${dir}`);
+  if (!(await store.exists()) && !hasMain(dir)) throw new Error(`No deck in ${dir}`);
   await withLock(pathsOf(dir).lock, async () => {
     if (await store.exists()) return;
     const copies = await readCopies(dir);

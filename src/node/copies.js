@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { diff, NewerFormat, parseDeck, same } from '../deck/index.js';
 import { namesIn, readText, removeFile, writeText } from './files.js';
@@ -19,7 +19,7 @@ const MAIN = 'deck.json';
 const SAVING = 100;
 
 /** @param {string} dir */
-export const hasMain = async (dir) => (await namesIn(dir, MAIN)).length > 0;
+export const hasMain = (dir) => existsSync(join(dir, MAIN));
 
 /** @param {string} id */
 export const slideFile = (id) => `slides/${id}.json`;
@@ -164,8 +164,8 @@ export async function readCopies(dir, store) {
 
 /**
  * Brings the files up to the deck. `deck.json` comes last: its version says that
- * every slide of that version has its file. A file that somebody wrote to since
- * it was read is left for the next time.
+ * every slide of that version has its file, so it waits for one that cannot be
+ * written. A file that somebody wrote to since it was read is left for the next time.
  *
  * @param {string} dir
  * @param {Store} store
@@ -174,12 +174,16 @@ export async function readCopies(dir, store) {
 export async function writeCopies(dir, store, copies) {
   const { deck } = store;
 
-  /** @param {string} file */
+  /**
+   * @param {string} file
+   * @returns {string | undefined | null} undefined if there is none, null if it cannot be read
+   */
   function textNow(file) {
+    if (!existsSync(join(dir, file))) return undefined;
     try {
-      return new TextDecoder().decode(readFileSync(join(dir, file)));
+      return new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(join(dir, file)));
     } catch {
-      return undefined;
+      return null;
     }
   }
 
@@ -209,8 +213,11 @@ export async function writeCopies(dir, store, copies) {
     if (!Object.hasOwn(deck.slides, id) && isAsRead(slideFile(id)))
       await removeFile(join(dir, slideFile(id)));
   }
-  const isComplete = Object.keys(deck.slides).every(
-    (id) => textNow(slideFile(id)) !== undefined || copies.isBroken(slideFile(id)),
+  const shown = copies.main?.version ?? deck.version;
+  const isComplete = Object.keys(deck.slides).every((id) =>
+    copies.isBroken(slideFile(id))
+      ? store.isCurrent(id, shown)
+      : textNow(slideFile(id)) !== undefined,
   );
   if (isComplete) await write(MAIN, mainOf(deck));
 }

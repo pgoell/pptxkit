@@ -1,6 +1,5 @@
-import { renameSync } from 'node:fs';
+import { readFileSync, renameSync } from 'node:fs';
 import { link, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { uptime } from 'node:os';
 import { dirname } from 'node:path';
 import { threadId } from 'node:worker_threads';
 
@@ -51,10 +50,13 @@ export async function writeText(path, text, draft, isWanted = () => true) {
  */
 export async function appendLine(path, value) {
   await mkdir(dirname(path), { recursive: true });
-  const bytes = await readFile(path).catch(() => Buffer.alloc(0));
-  const file = await open(path, 'a');
+  const file = await open(path, 'a+');
   try {
-    if (bytes.length > 0) await file.truncate(bytes.lastIndexOf('\n') + 1);
+    const { size } = await file.stat();
+    const { buffer } = await file.read(Buffer.alloc(1), 0, 1, Math.max(0, size - 1));
+    if (size > 0 && buffer.toString() !== '\n') {
+      await file.truncate((await readFile(path)).lastIndexOf('\n') + 1);
+    }
     await file.writeFile(`${JSON.stringify(value)}\n`);
     await file.sync();
   } finally {
@@ -102,9 +104,16 @@ export const removeFile = (path) => rm(path, { force: true });
 /** The locks that this thread holds or waits for. */
 const mine = new Set();
 
-/** @typedef {{ pid: number, thread: number, id: string, boot: number }} Owner */
+/** @typedef {{ pid: number, thread: number, id: string, boot: string }} Owner */
 
-const bootTime = () => Date.now() - uptime() * 1000;
+/** Linux gives each start of the machine an id. Elsewhere a lock cannot tell a restart. */
+const boot = (() => {
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  } catch {
+    return '';
+  }
+})();
 
 /**
  * @param {string} text
@@ -124,8 +133,9 @@ function ownerIn(text) {
  *
  * @param {Owner} owner
  */
-function isAlive({ pid, thread, id, boot }) {
-  if (Math.abs(boot - bootTime()) > 60_000) return false;
+function isAlive(owner) {
+  const { pid, thread, id } = owner;
+  if (owner.boot !== boot) return false;
   if (pid === process.pid && thread === threadId) return mine.has(id);
   try {
     process.kill(pid, 0);
@@ -154,7 +164,7 @@ async function replaceDead(path, id, found, patience) {
     await rename(await writeCard(path, id), path);
     return true;
   } finally {
-    await removeFile(claim);
+    await removeFile(claim).catch(() => {});
   }
 }
 
@@ -164,10 +174,7 @@ async function replaceDead(path, id, found, patience) {
  */
 async function writeCard(path, id) {
   const card = `${path}.${id}`;
-  await writeFile(
-    card,
-    JSON.stringify({ pid: process.pid, thread: threadId, id, boot: bootTime() }),
-  );
+  await writeFile(card, JSON.stringify({ pid: process.pid, thread: threadId, id, boot }));
   return card;
 }
 
@@ -185,7 +192,7 @@ async function tryTake(path, id) {
     if (codeOf(error) === 'EEXIST') return false;
     throw error;
   } finally {
-    await removeFile(card);
+    await removeFile(card).catch(() => {});
   }
 }
 

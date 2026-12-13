@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createDeck, openDeck } from 'pptxkit/node';
@@ -164,6 +173,14 @@ test('opening and saving changes no byte, and unknown fields stay', async () => 
   assert.equal(bytes(dir)['slides/s2.json'], before['slides/s2.json']);
 });
 
+test('a folder without a deck stays as it is', async () => {
+  const dir = join(root, 'none');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'backup-deck.json'), '{}');
+  await assert.rejects(openDeck(dir), /No deck in/);
+  assert.deepEqual(readdirSync(dir), ['backup-deck.json']);
+});
+
 test('a folder without its log, as from git, opens; one from a newer pptxkit does not', async () => {
   const { dir, host } = await newFolder();
   await host.apply(move(0));
@@ -235,6 +252,13 @@ test('many changes at once, through two hosts, all land', async () => {
   assert.deepEqual((await host.undo(1, 'a0')).refused, []);
 });
 
+/** All that `change.js` does. @param {any} deck */
+function assertChanged({ version, slides }) {
+  assert.equal(version, 2);
+  assert.deepEqual(Object.keys(slides).sort(), ['s1', 's2', 's4']);
+  assert.deepEqual([slides.s1.blocks.b1.order, slides.s2.notes], ['new', ['new']]);
+}
+
 test('a save killed at any point is whole again at the next open', {
   timeout: 120_000,
 }, async () => {
@@ -249,11 +273,7 @@ test('a save killed at any point is whole again at the next open', {
     assert.ok(signal === 'SIGKILL' || status === 0, stderr);
     const deck = await (await openDeck(copy)).read();
     if (deck.version === 1) assert.deepEqual(deck, before);
-    else {
-      assert.equal(deck.version, 2);
-      assert.deepEqual(Object.keys(deck.slides).sort(), ['s1', 's2', 's4']);
-      assert.deepEqual([deck.slides.s1?.blocks.b1?.order, deck.slides.s2?.notes], ['new', ['new']]);
-    }
+    else assertChanged(deck);
     assertFilesMatch(copy, deck);
     assert.ok(!existsSync(join(copy, '.deck/refused.jsonl')));
     if (status === 0) break;
@@ -276,8 +296,11 @@ test('a first open killed at any point can be done again', { timeout: 120_000 },
     assert.deepEqual((await again.sync()).problems, []);
     const deck = await again.read();
     if (deck.version === 1) assert.deepEqual(deck, before);
+    else assertChanged(deck);
     assertFilesMatch(copy, deck);
-    if (status === 0) break;
+    if (status !== 0) continue;
+    assert.equal(deck.version, 2);
+    break;
   }
 });
 

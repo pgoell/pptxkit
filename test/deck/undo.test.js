@@ -109,6 +109,11 @@ test('a move lands whole or not at all', () => {
       why,
     );
     assert.deepEqual(s.deck, before);
+    assert.equal(
+      s.apply(txOf('agent', 0, [add('s2', 'b1', node), del('b1')], { onStale: 'skip' })).length,
+      2,
+    );
+    assert.deepEqual(s.deck, before);
   }
 });
 
@@ -140,6 +145,10 @@ test('an operation can say that its writer saw more than the rest', () => {
   const ops = [{ ...set('b1', 'order', 'y'), base: 1 }, set('b3', 'order', 'y')];
   assert.deepEqual(s.apply(txOf('bob', 0, ops, { onStale: 'skip' })), ['stale']);
   assert.deepEqual([blocks(s).b1.order, blocks(s).b3.order], ['y', 'x']);
+  for (const base of [-1, 3, 0.5]) {
+    const tx = txOf('bob', 1, [{ ...set('b1', 'order', 'z'), base }]);
+    assert.throws(() => s.apply(tx), /cannot build on version/);
+  }
 });
 
 test('names that a deck folder needs in its files are not free', () => {

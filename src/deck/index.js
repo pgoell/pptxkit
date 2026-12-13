@@ -106,10 +106,10 @@ function attempt(start, ops, unlock, others, banned) {
 function movesIn(deck, ops) {
   /** @type {[Op, Op][]} */
   const moves = [];
-  for (const [i, add] of ops.entries()) {
+  for (const add of ops) {
     if (add.t !== 'add') continue;
     const ids = new Set([...nodesIn(add.in, add.id, add.node)].map(({ id }) => id));
-    for (const del of ops.slice(0, i)) {
+    for (const del of ops) {
       if (del.t !== 'del') continue;
       if (ids.has(del.id) || changedBy(deck, del).some(({ id }) => ids.has(id)))
         moves.push([del, add]);
@@ -194,6 +194,11 @@ export function apply(deck, tx, log = []) {
   const others = entriesAfter(deck, log, own.base).filter(
     (entry) => own.actor === null || entry.tx.actor !== own.actor,
   );
+  for (const { base = own.base } of own.ops) {
+    if (!Number.isInteger(base) || base < own.base || base > deck.version) {
+      throw new Error(`An operation cannot build on version ${base}`);
+    }
+  }
   const { landed, inverse, refused, ...next } = land(deck, own.ops, own.unlock ?? [], others);
   if (landed.length === 0 || (refused.length > 0 && own.onStale !== 'skip'))
     return { deck, refused };

@@ -116,7 +116,7 @@ test('what would break the deck is refused', () => {
     set('b1', 'order'),
     set('b1', 'content/type'),
     set('b1', 'order/inside', 1),
-    set('b1', '', 1),
+    { t: 'set', id: 'b1', value: 1 },
     set('b1', '__proto__/polluted', 1),
     set('b1', 'content/__proto__/polluted', 1),
     set('s1', 'blocks', {}),
@@ -265,4 +265,23 @@ test('diff takes a box, and a content of another type, as one change', () => {
     set('b3', 'content', { type: 'text', paras: [], unknown: 7 }),
   ]);
   assert.throws(() => kit.diff(sample(), { ...sample(), id: 'other' }), /two decks/);
+});
+
+test('diff then apply keeps names that are odd', () => {
+  const base = sample();
+  /** @type {any} */ (base.slides.s1).blocks.b1.style = {};
+  const edited = structuredClone(base);
+  const { b1 } = /** @type {any} */ (edited.slides.s1).blocks;
+  b1[''] = 3;
+  b1.style = { '': { 'a/b': 1 }, deep: JSON.parse('{"__proto__":{"x":1}}') };
+  const { deck, refused } = kit.apply(base, txOf('ann', 0, kit.diff(base, edited)));
+  assert.deepEqual(refused, []);
+  assert.equal(JSON.stringify(deck.slides), JSON.stringify(edited.slides));
+});
+
+test('two spellings of one path are one property', () => {
+  const s = new Session(kit);
+  s.apply(txOf('ann', 0, [set('b1', 'meta/a~02b', 1)]));
+  assert.deepEqual(s.apply(txOf('bob', 0, [set('b1', 'meta/a~2b', 2)])), ['stale']);
+  assert.deepEqual(s.apply(txOf('bob', 0, [set('b1', 'meta/a~2', 2)])), []);
 });

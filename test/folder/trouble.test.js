@@ -147,6 +147,19 @@ test('a slide file deleted while a person changes the slide does not take the ch
   assertFilesMatch(dir, await host.read());
 });
 
+test('a file that nobody could read is no base for deleting what came later', async () => {
+  const { dir, host } = await newFolder();
+  writeFileSync(join(dir, 'slides/s2.json'), '{');
+  await host.apply(txOf('ann', 0, [{ t: 'set', id: 's2', path: 'notes', value: ['Ann'] }]));
+  rmSync(join(dir, 'slides/s2.json'));
+  assert.deepEqual(
+    (await host.sync()).refused.map(({ why }) => why),
+    ['stale'],
+  );
+  assert.deepEqual((await host.read()).slides.s2?.notes, ['Ann']);
+  assertFilesMatch(dir, await host.read());
+});
+
 test('a slide whose file is gone for the moment of a save is not deleted', async () => {
   const { dir, host } = await newFolder();
   const file = join(dir, 'slides/s2.json');
@@ -202,19 +215,19 @@ const leaveLock = (dir, owner) =>
     join(dir, '.deck/lock'),
     typeof owner === 'string'
       ? owner
-      : JSON.stringify({ thread: 0, id: 'dead', boot: 0, ...owner }),
+      : JSON.stringify({ thread: 0, id: 'dead', boot: 'an earlier one', ...owner }),
   );
 
 test('the lock of a dead process is taken over, also if its number lives on', async () => {
-  const { uptime } = await import('node:os');
-  const boot = Date.now() - uptime() * 1000;
+  const id = '/proc/sys/kernel/random/boot_id';
+  const boot = existsSync(id) ? readFileSync(id, 'utf8').trim() : '';
   const gone = spawn(process.execPath, ['-e', '']);
   await once(gone, 'exit');
   for (const owner of [
     '',
     { pid: gone.pid, boot },
     { pid: process.pid, boot },
-    { pid: process.ppid, boot: boot - 3_600_000 },
+    { pid: process.ppid, boot: 'an earlier one' },
   ]) {
     const { dir, host } = await newFolder();
     leaveLock(dir, owner);
@@ -247,7 +260,7 @@ test('a lock that one living process keeps is given up on, one that goes round i
 
 test('many processes that meet a dead lock take turns', { timeout: 60_000 }, async () => {
   const { dir } = await newFolder();
-  leaveLock(dir, { pid: 2 ** 22 + 1, boot: 0 });
+  leaveLock(dir, { pid: 2 ** 22 + 1, boot: 'an earlier one' });
   const script = `import { openDeck } from 'pptxkit/node';
 const host = await openDeck(process.argv[1]);
 for (let i = 0; i < 10; i++) await host.apply({ id: crypto.randomUUID(), actor: String(process.pid), base: 0, onStale: 'refuse', ops: [{ t: 'set', id: 's2', path: 'n' + process.pid + '-' + i, value: i }] });`;

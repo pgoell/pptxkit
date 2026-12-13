@@ -1,4 +1,4 @@
-import { at, childrenOf, isObject, same } from './model.js';
+import { at, childrenOf, HOST_FIELDS, isObject, same } from './model.js';
 import { joinPath } from './operations.js';
 
 /**
@@ -18,6 +18,8 @@ const WHOLE = ['box'];
  */
 function canMerge(path, before, after) {
   if (!isObject(after) || WHOLE.includes(joinPath(path))) return false;
+  if ([before, after].some((side) => isObject(side) && Object.hasOwn(side, '__proto__')))
+    return false;
   if (before === undefined) return after.type === undefined && Object.keys(after).length > 0;
   return isObject(before) && before.type === after.type;
 }
@@ -48,7 +50,7 @@ function* properties(id, path, a, b, skip) {
  * @returns {Generator<Op, void, undefined>}
  */
 function* changes(kind, id, a, b) {
-  const own = kind === 'deck' ? ['schema', 'id', 'version'] : [];
+  const own = kind === 'deck' ? HOST_FIELDS : [];
   yield* properties(id, [], a, b, [...own, ...childrenOf(kind)]);
   for (const child of childrenOf(kind)) {
     for (const [childId, node] of Object.entries(b[child])) {

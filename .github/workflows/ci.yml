@@ -1,19 +1,168 @@
 name: CI
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
-  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
-  test:
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node: [22, 24]
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: ${{ matrix.node }}
-      - run: npm test
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-mise
+      - name: Biome and tsc
+        run: mise run lint
+      - name: File size
+        run: scripts/check-file-size
+      - name: Fan-out
+        run: scripts/check-fan-out --all
+      - name: Comments
+        run: scripts/check-comments "origin/${GITHUB_BASE_REF:-main}"
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-mise
+      - name: Tests on Node 22 and 24
+        run: mise run test
+      - name: Install and use the packed package
+        run: mise run verify
+
+  commits:
+    name: Commits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+      - name: Conventional commits
+        run: mise run check-commits
+
+  review:
+    name: ${{ matrix.name }}
+    # The first step decides whether a round runs, not the job's `if:`. A matrix
+    # job skipped by its `if:` never expands, so the required Review and Security
+    # checks would wait forever.
+    needs: [lint, test]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: review
+            name: Review
+          - kind: security
+            name: Security
+    env:
+      KIND: ${{ matrix.kind }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      APPROVERS: pgoell
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - id: decide
+        env:
+          RUN: >-
+            ${{ needs.lint.result == 'success' && needs.test.result == 'success' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login != 'dependabot[bot]' &&
+            !github.event.pull_request.draft }}
+        run: |
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          if [ "$RUN" != true ]; then echo "No round: a fork, Dependabot, a draft, or Lint or Test did not pass." >> "$GITHUB_STEP_SUMMARY"; fi
+      - if: steps.decide.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install bubblewrap and socat and allow user namespaces, which Claude Code's sandbox needs
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          sudo apt-get install -y -qq bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Read REVIEW.md and .github/review as the base branch has them
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          for path in REVIEW.md .github/review; do
+            if git cat-file -e "origin/$GITHUB_BASE_REF:$path" 2>/dev/null; then
+              git checkout -q "origin/$GITHUB_BASE_REF" -- "$path"
+            fi
+          done
+      - name: Copy the review scripts out of the checkout, where the reviewer cannot write
+        if: steps.decide.outputs.run == 'true'
+        run: cp .github/review/round.sh .github/review/context.sh "$RUNNER_TEMP/"
+      - id: base
+        if: steps.decide.outputs.run == 'true'
+        run: echo "sha=$(git merge-base "origin/$GITHUB_BASE_REF" HEAD)" >> "$GITHUB_OUTPUT"
+      - id: round
+        if: steps.decide.outputs.run == 'true'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: bash "$RUNNER_TEMP/round.sh" plan
+      - if: steps.round.outputs.stop == 'false'
+        run: bash "$RUNNER_TEMP/context.sh"
+      - id: prompt
+        if: steps.round.outputs.stop == 'false'
+        env:
+          FROM: ${{ steps.round.outputs.from }}
+          ROUND: ${{ steps.round.outputs.round }}
+        run: |
+          {
+            echo 'text<<PROMPT_END'
+            echo "Round $ROUND. FROM: $FROM. HEAD: $HEAD_SHA."
+            echo
+            sed -e "s|{FROM}|$FROM|g" ".github/review/$KIND.md"
+            echo 'PROMPT_END'
+          } >> "$GITHUB_OUTPUT"
+      - if: steps.round.outputs.stop == 'false'
+        uses: anthropics/claude-code-action@d70510b174a1244958df0b03166a54912811f3e6 # v1.0.264
+        env:
+          # Strips the tokens from the environment of every command it runs.
+          # Files are another matter: the action writes a token into
+          # .git/config, so the reviewer may not read .git.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: 1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.prompt.outputs.text }}
+          claude_args: >-
+            --model claude-opus-5-5
+            --disallowedTools "Read(./.git/**)"
+            --allowedTools "Read(./**),Write(./.review/summary.md),Edit(./.review/summary.md),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git grep:*),Bash(git ls-files:*),mcp__github_inline_comment__create_inline_comment"
+      - if: steps.round.outputs.stop == 'false'
+        run: |
+          if [ -s .review/summary.md ]; then
+            gh pr comment "$PR" --body-file .review/summary.md
+          else
+            echo "The reviewer wrote no summary." >&2
+            exit 1
+          fi
+      - name: Record the round, only after a review that ran to the end
+        if: steps.round.outputs.rerun == 'false'
+        env:
+          ROUND: ${{ steps.round.outputs.round }}
+          FROM: ${{ steps.round.outputs.from }}
+          COMMENT_ID: ${{ steps.round.outputs.comment_id }}
+        run: bash "$RUNNER_TEMP/round.sh" record

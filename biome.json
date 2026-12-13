@@ -1,0 +1,49 @@
+{
+  "files": {
+    "includes": ["src/**", "test/**"]
+  },
+  "formatter": {
+    "indentStyle": "space",
+    "lineWidth": 100
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single"
+    }
+  },
+  "linter": {
+    "rules": {
+      "complexity": {
+        "noExcessiveCognitiveComplexity": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/**", "!src/node/**", "!src/chromium/**"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "error"
+          },
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "Buffer": "Browsers do not have it. Use it only in src/node/ or src/chromium/.",
+                  "process": "Browsers do not have it. Use it only in src/node/ or src/chromium/.",
+                  "global": "Browsers do not have it. Use it only in src/node/ or src/chromium/.",
+                  "require": "Browsers do not have it. Use it only in src/node/ or src/chromium/.",
+                  "__dirname": "Browsers do not have it. Use it only in src/node/ or src/chromium/.",
+                  "__filename": "Browsers do not have it. Use it only in src/node/ or src/chromium/.",
+                  "setImmediate": "Browsers do not have it. Use it only in src/node/ or src/chromium/."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,2 +1,8 @@
+dist/
+.DS_Store
+.env
+.idea/
 node_modules/
 *.tgz
+__pycache__/
+verify-out/

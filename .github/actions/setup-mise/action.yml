@@ -1,0 +1,16 @@
+name: Setup mise toolchain and caches
+description: >
+  Bootstraps mise (node, lefthook, cocogitto) and installs the dependencies.
+  Assumes the repo has already been checked out by the caller.
+
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+      with:
+        install: true
+        cache: true
+
+    - name: Install dependencies
+      shell: bash
+      run: npm ci

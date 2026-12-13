@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+import { execFile, execFileSync } from 'node:child_process';
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+
+const root = resolve(import.meta.dirname, '../../..');
+const out = join(root, 'verify-out');
+const work = join(out, 'work');
+const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const report = [];
+
+const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+function expect(flow, got, want) {
+  const ok = got === want;
+  report.push(`${ok ? 'ok  ' : 'FAIL'} ${flow}: ${ok ? got : `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`);
+  if (!ok) process.exitCode = 1;
+}
+
+async function attempt(flow, action, want) {
+  let got;
+  try {
+    got = await action();
+  } catch (error) {
+    got = String(error.stderr || error.message).trim().split('\n').slice(-12).join(' | ');
+  }
+  expect(flow, got, want);
+}
+
+function project(name, source) {
+  const dir = join(work, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'package.json'), '{"private":true,"type":"module"}');
+  run('npm', ['install', '--no-audit', '--no-fund', source], dir);
+  return dir;
+}
+
+async function inChromium(dir) {
+  const page = `<!doctype html><script type="importmap">{"imports":{"pptxkit":"/node_modules/pptxkit/src/index.js"}}</script>
+<output>no module ran</output><script type="module">
+const show = (text) => { document.querySelector('output').textContent = text; };
+try { show((await import('pptxkit')).version); } catch (error) { show(String(error)); }
+</script>`;
+  const types = { '.js': 'text/javascript', '.json': 'application/json' };
+  const server = createServer((request, response) => {
+    const file = join(dir, new URL(request.url, 'http://localhost').pathname);
+    if (request.url === '/') return response.setHeader('content-type', 'text/html').end(page);
+    if (!types[extname(file)] || !existsSync(file)) return response.writeHead(404).end();
+    response.setHeader('content-type', types[extname(file)]);
+    createReadStream(file).pipe(response);
+  });
+  await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
+  try {
+    const chrome = ['google-chrome', 'chromium', 'chromium-browser'].find((name) => {
+      try { return run('which', [name]); } catch { return false; }
+    });
+    if (!chrome) return 'no Chromium on PATH';
+    const { stdout } = await promisify(execFile)(chrome, [
+      '--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${join(work, 'chrome')}`,
+      '--virtual-time-budget=5000', '--dump-dom', `http://127.0.0.1:${server.address().port}/`,
+    ], { timeout: 30_000 });
+    return /<output>(.*?)<\/output>/s.exec(stdout)?.[1] ?? 'no <output> in the page';
+  } finally {
+    server.close();
+  }
+}
+
+const head = JSON.parse(run('git', ['show', 'HEAD:package.json'], root)).version;
+rmSync(work, { recursive: true, force: true });
+rmSync(join(out, 'report.txt'), { force: true });
+mkdirSync(work, { recursive: true });
+
+let packed;
+await attempt('pack and install', () => {
+  const [{ filename }] = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', work], root));
+  packed = project('packed', join(work, filename));
+  return 'done';
+}, 'done');
+const print = ['--input-type=module', '-e', "import { version } from 'pptxkit'; console.log(version)"];
+if (packed) {
+  for (const node of ['22', '24']) {
+    await attempt(`packed install, Node ${node}`, () => run('mise', ['x', `node@${node}`, '--', 'node', ...print], packed), version);
+  }
+  await attempt('packed install, Chromium', () => inChromium(packed), version);
+}
+
+await attempt('git install of HEAD, Node 24', () => {
+  const dir = project('git', `git+file://${root}`);
+  return run('mise', ['x', 'node@24', '--', 'node', ...print], dir);
+}, head);
+
+writeFileSync(join(out, 'report.txt'), `${report.join('\n')}\n`);
+console.log(report.join('\n'));
+if (!process.exitCode) rmSync(work, { recursive: true, force: true });

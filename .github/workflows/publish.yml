@@ -23,6 +23,8 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - if: env.NODE_AUTH_TOKEN != ''
+        run: npm ci --ignore-scripts
+      - if: env.NODE_AUTH_TOKEN != ''
         run: npm test
       - if: env.NODE_AUTH_TOKEN != ''
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"

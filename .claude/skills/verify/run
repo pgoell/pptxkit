@@ -38,6 +38,10 @@ function project(name, source) {
 }
 
 async function inChromium(dir, script) {
+  const name = ['google-chrome', 'chromium', 'chromium-browser'].find((name) => {
+    try { return run('which', [name]); } catch { return false; }
+  });
+  if (!name) throw new Error('no Chromium on PATH');
   const page = `<!doctype html><script type="importmap">{"imports":{"pptxkit":"/node_modules/pptxkit/src/index.js","pptxkit/pptx":"/node_modules/pptxkit/src/package/index.js"}}</script>
 <script type="module">
 let result;
@@ -61,10 +65,6 @@ await fetch('/result', { method: 'POST', body: result });
     createReadStream(file).pipe(response);
   });
   await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
-  const name = ['google-chrome', 'chromium', 'chromium-browser'].find((name) => {
-    try { return run('which', [name]); } catch { return false; }
-  });
-  if (!name) throw new Error('no Chromium on PATH');
   const chrome = spawn(name, [
     '--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${join(work, 'chrome')}`,
     '--remote-debugging-port=0', `http://127.0.0.1:${server.address().port}/`,

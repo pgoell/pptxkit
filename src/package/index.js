@@ -31,6 +31,7 @@ const linksName = (name) => `${folderOf(name)}_rels/${name.slice(folderOf(name).
 /** @param {string} name */
 const isPart = (name) =>
   nameKey(name) !== nameKey(TYPES) &&
+  !name.startsWith(MAC_COPY) &&
   !name.endsWith('/') &&
   !/(^|\/)_rels\/[^/]*\.rels$/i.test(name);
 
@@ -69,8 +70,11 @@ function relative(from, to) {
  *
  * @param {string} name
  */
-const asAddress = (name) =>
-  name.replace(/[^\x21-\x7e]+|[#?]|%(?![\da-f]{2})/gi, encodeURIComponent);
+function asAddress(name) {
+  const escapesPercent = nameKey(name) === name.toLowerCase();
+  const literal = escapesPercent ? name.replaceAll('%', '%25') : name;
+  return literal.replace(/[^\x21-\x7e]+|[#?]/g, encodeURIComponent);
+}
 
 /**
  * Opens a `.pptx`, or any file of that family, as its parts. A part that nobody
@@ -253,6 +257,12 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
         throw new Error(`Not a part name: ${JSON.stringify(name)}`);
       }
       if (find(name)) throw new Error(`There already is a part ${JSON.stringify(name)}`);
+      const key = nameKey(name);
+      for (const other of names.keys()) {
+        if (other.startsWith(`${key}/`) || key.startsWith(`${other}/`)) {
+          throw new Error(`A part cannot lie inside another: ${JSON.stringify(name)}`);
+        }
+      }
       forget(name);
       setType(name, contentType);
       put(name, content);

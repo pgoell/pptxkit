@@ -187,6 +187,9 @@ test('parts that do not exist, or already do, are refused', async () => {
   await assert.rejects(pptx.read('ppt/none.xml'), /No part/);
   assert.throws(() => pptx.write('[Content_Types].xml', ''), /No part/);
   assert.throws(() => pptx.add('ppt/media/IMAGE1.png', '', 'image/png'), /already/);
+  for (const name of ['ppt/slides', `${slide}/x.xml`, 'PPT']) {
+    assert.throws(() => pptx.add(name, '', 'application/xml'), /cannot lie inside/, name);
+  }
   for (const name of ['', '../x.xml', '/x.xml', 'a//b.xml', 'a/', 'a\\b.xml']) {
     assert.throws(() => pptx.add(name, '', 'application/xml'), /Not a part name/, name);
   }
@@ -287,7 +290,7 @@ test('indexes too big to read are refused, not left to run out of memory', async
 test('entries that share their data are refused', async () => {
   const file = Buffer.from(
     zipSync(
-      { ...parts, 'a/outer.bin': new Uint8Array(), 'a/inner.bin': new Uint8Array(90_000) },
+      { ...parts, 'a/outer.bin': new Uint8Array(), 'a/inner.bin': new Uint8Array(900) },
       { level: 0 },
     ),
   );
@@ -416,15 +419,30 @@ test('an entity that nobody declared is left as it is', async () => {
 
 test('a deck zipped again by macOS opens', async () => {
   const name = '__MACOSX/ppt/slides/_rels/._slide1.xml.rels';
-  const pptx = await openPackage(deckWith({ [name]: new Uint8Array([0, 5, 22, 7, 255]) }));
+  const pptx = await openPackage(
+    deckWith({
+      [name]: new Uint8Array([0, 5, 22, 7, 255]),
+      '__MACOSX/ppt/._presentation.xml': 'x',
+    }),
+  );
+  assert.equal(pptx.parts().length, 5);
   pptx.write(slide, 'x');
   assert.deepEqual(unzipSync(await pptx.save())[name], new Uint8Array([0, 5, 22, 7, 255]));
 });
 
 test('a link to a part with odd characters in its name finds it again', async () => {
-  const name = 'ppt/media/a#1 100%.png';
-  const pptx = await openPackage(deckWith({ [name]: 'x' }));
-  pptx.link('ppt/charts/chart1.xml', 't', { part: name });
-  const again = await openPackage(await pptx.save());
-  assert.equal(again.links('ppt/charts/chart1.xml')[0]?.part, name);
+  for (const name of ['a#1 100%.png', 'a%FF b.png', 'a%20b c.png', '50%.png'].map(
+    (file) => `ppt/media/${file}`,
+  )) {
+    const pptx = await openPackage(deckWith({ [name]: 'x' }));
+    pptx.link('ppt/charts/chart1.xml', 't', { part: name });
+    const again = await openPackage(await pptx.save());
+    assert.equal(again.links('ppt/charts/chart1.xml')[0]?.part, name);
+  }
+  const pptx = await openPackage(deck());
+  pptx.add('ppt/media/a%FF b.png', 'x', 'made/up');
+  assert.equal(
+    (await openPackage(await pptx.save())).contentType('ppt/media/a%FF b.png'),
+    'made/up',
+  );
 });

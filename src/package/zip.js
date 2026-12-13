@@ -149,19 +149,23 @@ export function readZip(file, maxUnpacked) {
   const entries = new Map();
   const seen = new Set();
   let unpacked = 0;
-  let packed = 0;
   for (let i = 0; i < count; i++) {
     const { name, entry, next } = readEntry(file, view, at, end);
     if (seen.has(nameKey(name)))
       throw new Error(`Two zip entries are named ${JSON.stringify(name)}`);
     seen.add(nameKey(name));
-    packed += entry.packed.length;
-    if (packed > end) throw new Error('Broken zip: its entries share their data');
     unpacked += entry.size;
     if (unpacked > maxUnpacked)
       throw new Error(`The file unpacks to more than ${maxUnpacked} bytes`);
     entries.set(name, entry);
     at = next;
+  }
+  let free = 0;
+  for (const { packed } of [...entries.values()].sort(
+    (a, b) => a.packed.byteOffset - b.packed.byteOffset,
+  )) {
+    if (packed.byteOffset < free) throw new Error('Broken zip: its entries share their data');
+    free = packed.byteOffset + packed.length;
   }
   return entries;
 }

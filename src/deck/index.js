@@ -1,5 +1,5 @@
 import { diff } from './diff.js';
-import { isKind, nodesIn } from './model.js';
+import { nodesIn } from './model.js';
 import { changedBy, changesNothing, collide, malformed, perform, Refused } from './operations.js';
 
 export { NewerFormat, parseDeck, same } from './model.js';
@@ -97,6 +97,18 @@ function attempt(start, ops, unlock, others, banned) {
 }
 
 /**
+ * The ids of the nodes that an add or a delete is about.
+ *
+ * @param {Deck} deck
+ * @param {Op} op
+ */
+function idsIn(deck, op) {
+  if (malformed(op)) return [op.id];
+  const nodes = op.t === 'add' ? [...nodesIn(op.in, op.id, op.node)] : changedBy(deck, op);
+  return [op.id, ...nodes.map(({ id }) => id)];
+}
+
+/**
  * The deletes and adds that together move a node to another place.
  *
  * @param {Deck} deck
@@ -104,19 +116,16 @@ function attempt(start, ops, unlock, others, banned) {
  * @returns {[Op, Op][]}
  */
 function movesIn(deck, ops) {
-  /** @type {[Op, Op][]} */
-  const moves = [];
-  for (const add of ops) {
-    if (add.t !== 'add') continue;
-    const inside = isKind(add.in) ? [...nodesIn(add.in, add.id, add.node)] : [];
-    const ids = new Set([add.id, ...inside.map(({ id }) => id)]);
-    for (const del of ops) {
-      if (del.t !== 'del') continue;
-      if (ids.has(del.id) || changedBy(deck, del).some(({ id }) => ids.has(id)))
-        moves.push([del, add]);
-    }
-  }
-  return moves;
+  const gone = ops
+    .filter(({ t }) => t === 'del')
+    .map((op) => ({ op, ids: new Set(idsIn(deck, op)) }));
+  return ops.flatMap((add) => {
+    if (add.t !== 'add') return [];
+    const ids = idsIn(deck, add);
+    return gone
+      .filter((del) => ids.some((id) => del.ids.has(id)))
+      .map(({ op }) => /** @type {[Op, Op]} */ ([op, add]));
+  });
 }
 
 /**

@@ -174,3 +174,65 @@ test('undo right away gives the deck from before', () => {
     assert.deepEqual({ ...s.deck, version: 0 }, { ...before, version: 0 });
   }
 });
+
+test('an odd value in any field of any operation is refused, never an error', () => {
+  /** @type {any[]} */
+  const odd = [
+    undefined,
+    null,
+    0,
+    -1.5,
+    true,
+    '',
+    '__proto__',
+    'constructor',
+    [],
+    {},
+    { toString: null },
+    { a: { toString: null } },
+  ];
+  const node = { order: 'z', content: { type: 'text' } };
+  /** @type {any[]} */
+  const whole = [
+    { t: 'set', id: 'b1', path: 'content/paras', value: [] },
+    { t: 'del', id: 'b1' },
+    { t: 'add', parent: 's2', in: 'blocks', id: 'b1', node },
+    {
+      t: 'add',
+      parent: 'deck',
+      in: 'slides',
+      id: 's9',
+      node: { order: 'z', layout: 'l1', blocks: { b1: node }, builds: {} },
+    },
+  ];
+  const last = { t: 'set', id: 'deck', path: 'title', value: 'Landed' };
+  let count = 0;
+  for (const op of whole) {
+    for (const field of Object.keys(op)) {
+      for (const value of odd) {
+        for (const other of whole) {
+          const s = new Session(kit);
+          s.apply(
+            txOf('ann', 0, [
+              { t: 'set', id: 'b1', path: 'content', value: { type: 'text', paras: ['Ann'] } },
+            ]),
+          );
+          s.apply(
+            txOf('bob', 0, [{ ...op, [field]: value }, other, /** @type {any} */ (last)], {
+              onStale: 'skip',
+            }),
+          );
+          assert.equal(s.deck.title, 'Landed', JSON.stringify([op.t, field, value, other.t]));
+          const text = JSON.stringify(s.deck.slides);
+          assert.ok(
+            text.includes('"b1":') && text.includes('"Ann"'),
+            JSON.stringify([op.t, field, value, other.t]),
+          );
+          kit.parseDeck(s.deck);
+          count++;
+        }
+      }
+    }
+  }
+  assert.ok(count > 500);
+});

@@ -413,3 +413,18 @@ test('an entity that nobody declared is left as it is', async () => {
     'a&constructor;&&foo;',
   );
 });
+
+test('a deck zipped again by macOS opens', async () => {
+  const name = '__MACOSX/ppt/slides/_rels/._slide1.xml.rels';
+  const pptx = await openPackage(deckWith({ [name]: new Uint8Array([0, 5, 22, 7, 255]) }));
+  pptx.write(slide, 'x');
+  assert.deepEqual(unzipSync(await pptx.save())[name], new Uint8Array([0, 5, 22, 7, 255]));
+});
+
+test('a link to a part with odd characters in its name finds it again', async () => {
+  const name = 'ppt/media/a#1 100%.png';
+  const pptx = await openPackage(deckWith({ [name]: 'x' }));
+  pptx.link('ppt/charts/chart1.xml', 't', { part: name });
+  const again = await openPackage(await pptx.save());
+  assert.equal(again.links('ppt/charts/chart1.xml')[0]?.part, name);
+});

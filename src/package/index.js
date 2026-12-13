@@ -13,6 +13,8 @@ import { nameKey, pack, readZip, unpack, writeZip } from './zip.js';
 const TYPES = '[Content_Types].xml';
 const RELATIONSHIPS = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const LINKS_TYPE = 'application/vnd.openxmlformats-package.relationships+xml';
+/** Where macOS puts its own copy of every file it zips, also of the links files. */
+const MAC_COPY = '__MACOSX/';
 const GIBIBYTE = 2 ** 30;
 const MAX_INDEXES = 2 ** 24;
 
@@ -62,12 +64,13 @@ function relative(from, to) {
 }
 
 /**
- * A name as the indexes write it: an address, so without spaces or letters
- * outside ASCII.
+ * A name as the indexes write it: an address, so without spaces, letters
+ * outside ASCII, or characters that mean something there.
  *
  * @param {string} name
  */
-const asAddress = (name) => name.replace(/[^\x21-\x7e]+/g, encodeURIComponent);
+const asAddress = (name) =>
+  name.replace(/[^\x21-\x7e]+|[#?]|%(?![\da-f]{2})/gi, encodeURIComponent);
 
 /**
  * Opens a `.pptx`, or any file of that family, as its parts. A part that nobody
@@ -132,7 +135,7 @@ export async function openPackage(file, { maxUnpacked = GIBIBYTE } = {}) {
   const indexes = new Map();
   let indexSize = 0;
   for (const [name, { size }] of entries) {
-    if (isPart(name) || name.endsWith('/')) continue;
+    if (isPart(name) || name.endsWith('/') || name.startsWith(MAC_COPY)) continue;
     indexSize += size;
     if (indexSize > MAX_INDEXES)
       throw new Error(`The lists of links and types pass ${MAX_INDEXES} bytes`);

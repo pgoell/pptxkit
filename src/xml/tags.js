@@ -20,11 +20,13 @@ const ENTITIES = new Map([
 ]);
 
 /** @param {string} text */
-const decode = (text) =>
-  text.replace(/&(?:#x([\da-f]+)|#(\d+)|(\w+));/gi, (whole, hex, decimal, name) => {
-    if (name) return ENTITIES.get(name) ?? whole;
-    return String.fromCodePoint(hex ? Number.parseInt(hex, 16) : Number(decimal));
-  });
+export const decode = (text) =>
+  !text.includes('&')
+    ? text
+    : text.replace(/&(?:#x([\da-f]+)|#(\d+)|(\w+));/gi, (whole, hex, decimal, name) => {
+        if (name) return ENTITIES.get(name) ?? whole;
+        return String.fromCodePoint(hex ? Number.parseInt(hex, 16) : Number(decimal));
+      });
 
 /** @param {string} text */
 export const encode = (text) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);

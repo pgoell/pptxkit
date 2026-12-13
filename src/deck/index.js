@@ -2,7 +2,7 @@ import { diff } from './diff.js';
 import { nodesIn } from './model.js';
 import { changedBy, changesNothing, collide, malformed, perform, Refused } from './operations.js';
 
-export { NewerFormat, parseDeck, same } from './model.js';
+export { isObject, NewerFormat, parseDeck, same } from './model.js';
 export { diff };
 
 /**

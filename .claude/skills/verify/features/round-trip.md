@@ -24,6 +24,6 @@ Preconditions: those of [install.md](install.md).
 
 ## Gotchas
 
-- The made-up deck in `test/pptx.js` holds what a careless rewrite loses. It is not a deck that PowerPoint would open.
+- The made-up deck in `test/pptx/made-up/parts.js` holds what a careless rewrite loses. It is not a deck that PowerPoint would open.
 - Whether PowerPoint opens a saved file without a repair prompt is not shown here. A person checks that with real decks in pgoell/pptxkit#12.
 - The round trip compares with the library's own reader. The tests compare with another zip library.
